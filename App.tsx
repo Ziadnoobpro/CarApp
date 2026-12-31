@@ -62,7 +62,7 @@ type YardChatMessage = {
   id: number;
   sender: "driver" | "yard";
   text: string;
-  kind?: "connection" | "typing" | "agent-joined" | "bot-ack";
+  kind?: "connection" | "typing" | "agent-reply" | "bot-ack";
 };
 
 type YardSmsInquiry = {
@@ -571,7 +571,6 @@ function YardChatScreen({
   part,
   messages,
   status,
-  isSimulated,
   onClose,
   onSend,
   onRetry,
@@ -580,7 +579,6 @@ function YardChatScreen({
   part: AvailablePart;
   messages: YardChatMessage[];
   status: YardChatStatus;
-  isSimulated: boolean;
   onClose: () => void;
   onSend: (message: string) => void;
   onRetry: () => void;
@@ -589,15 +587,15 @@ function YardChatScreen({
   const [draft, setDraft] = useState("");
   const statusText: Record<YardChatStatus, string> = {
     bot: "Automated demo chat",
-    connecting_sms: "Contacting the yard by SMS…",
-    live_agent: isSimulated ? "Simulated agent connected" : "Live agent connected",
+    connecting_sms: YARD_SMS_WEBHOOK_URL
+      ? "Contacting the yard by SMS…"
+      : "Waiting for an agent reply (demo only)",
+    live_agent: "Live agent connected",
     no_reply: "No reply from the yard. You can retry the SMS.",
   };
 
   function getMessageLabel(message: YardChatMessage) {
-    if (message.kind === "agent-joined") {
-      return isSimulated ? "SIMULATED AGENT" : "LIVE AGENT";
-    }
+    if (message.kind === "agent-reply") return "LIVE YARD REPLY";
     if (message.kind === "bot-ack") return "AUTOMATED ACKNOWLEDGMENT";
     if (message.kind === "connection" || message.kind === "typing") {
       return "CONNECTION STATUS";
@@ -646,7 +644,8 @@ function YardChatScreen({
           <View style={styles.chatDemoNotice}>
             <Text style={styles.chatDemoNoticeText}>
               Yard listings and phone numbers are fictional demo data. A configured SMS webhook
-              receives your VIN, part, and messages; otherwise chat replies are simulated.
+              receives your VIN, part, and messages. Without one, the acknowledgment is a demo and
+              the thread remains waiting for a reply.
             </Text>
           </View>
 
@@ -1150,7 +1149,6 @@ function MainApp({ firstName }: { firstName: string }) {
   const [yardChatStatuses, setYardChatStatuses] = useState<
     Record<string, YardChatStatus>
   >({});
-  const [simulatedChats, setSimulatedChats] = useState<Record<string, boolean>>({});
   const vinRef = useRef(vin);
   const decodeRequestId = useRef(0);
   const decodeController = useRef<AbortController | null>(null);
@@ -1158,6 +1156,8 @@ function MainApp({ firstName }: { firstName: string }) {
   const driverSendCounts = useRef<Record<string, number>>({});
   const lastSmsInquiries = useRef<Record<string, YardSmsInquiry>>({});
   const smsRequestVersions = useRef<Record<string, number>>({});
+  const liveReplyReady = useRef<Record<string, boolean>>({});
+  const pendingAgentReplies = useRef<Record<string, string>>({});
   const replyTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   const vinIsValid = isValidVinFormat(vin);
@@ -1200,18 +1200,13 @@ function MainApp({ firstName }: { firstName: string }) {
     }));
   }
 
-  function markYardAgentLive(
-    partId: string,
-    reply: string,
-    isSimulated: boolean,
-  ) {
+  function receiveYardAgentReply(partId: string, reply: string) {
     setYardChatStatuses((current) => ({ ...current, [partId]: "live_agent" }));
-    setSimulatedChats((current) => ({ ...current, [partId]: isSimulated }));
     setYardMessages((current) => ({
       ...current,
       [partId]: (current[partId] ?? []).filter((message) => message.kind !== "typing"),
     }));
-    appendYardMessage(partId, "yard", reply, "agent-joined");
+    appendYardMessage(partId, "yard", reply, "agent-reply");
   }
 
   async function postYardInquiry(listing: AvailablePart, inquiry: YardSmsInquiry) {
@@ -1221,7 +1216,11 @@ function MainApp({ firstName }: { firstName: string }) {
     if (smsRequestVersions.current[listing.id] !== requestVersion) return;
     if (result.status === "unconfigured") return;
     if (result.status === "live_agent") {
-      markYardAgentLive(listing.id, result.reply, false);
+      if (liveReplyReady.current[listing.id]) {
+        receiveYardAgentReply(listing.id, result.reply);
+      } else {
+        pendingAgentReplies.current[listing.id] = result.reply;
+      }
       return;
     }
     setYardChatStatuses((current) => ({
@@ -1278,6 +1277,24 @@ function MainApp({ firstName }: { firstName: string }) {
           FIRST_YARD_REPLY,
           YARD_SMS_WEBHOOK_URL ? "bot-ack" : undefined,
         );
+        appendYardMessage(
+          listing.id,
+          "yard",
+          `We are currently reaching a live agent at ${listing.yard}`,
+          "connection",
+        );
+        appendYardMessage(listing.id, "yard", "...", "typing");
+        liveReplyReady.current[listing.id] = true;
+        setYardChatStatuses((current) => ({
+          ...current,
+          [listing.id]:
+            current[listing.id] === "no_reply" ? "no_reply" : "connecting_sms",
+        }));
+        const pendingReply = pendingAgentReplies.current[listing.id];
+        if (pendingReply) {
+          delete pendingAgentReplies.current[listing.id];
+          receiveYardAgentReply(listing.id, pendingReply);
+        }
       }, 1000);
       replyTimers.current.add(timer);
       if (YARD_SMS_WEBHOOK_URL) {
@@ -1286,33 +1303,6 @@ function MainApp({ firstName }: { firstName: string }) {
           [listing.id]: "connecting_sms",
         }));
         void postYardInquiry(listing, inquiry);
-      }
-    } else if (sendCount === 2) {
-      setYardChatStatuses((current) => ({
-        ...current,
-        [listing.id]: "connecting_sms",
-      }));
-      appendYardMessage(
-        listing.id,
-        "yard",
-        `We are currently reaching a live agent at ${listing.yard}`,
-        "connection",
-      );
-      appendYardMessage(listing.id, "yard", "...", "typing");
-
-      if (YARD_SMS_WEBHOOK_URL) {
-        void postYardInquiry(listing, inquiry);
-      } else {
-        setSimulatedChats((current) => ({ ...current, [listing.id]: true }));
-        const timer = setTimeout(() => {
-          replyTimers.current.delete(timer);
-          markYardAgentLive(
-            listing.id,
-            "A simulated live agent has joined the chat.",
-            true,
-          );
-        }, 3000);
-        replyTimers.current.add(timer);
       }
     } else if (YARD_SMS_WEBHOOK_URL) {
       setYardChatStatuses((current) => ({
@@ -1752,9 +1742,6 @@ function MainApp({ firstName }: { firstName: string }) {
       >
         {activeChatPart ? (
           <YardChatScreen
-            isSimulated={
-              simulatedChats[activeChatPart.id] ?? !YARD_SMS_WEBHOOK_URL
-            }
             messages={yardMessages[activeChatPart.id] ?? []}
             onClose={() => setActiveChatPart(null)}
             onCall={() => void callYard(activeChatPart)}
