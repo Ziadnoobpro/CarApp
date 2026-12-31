@@ -11,7 +11,9 @@ import type { SalvageYard, SalvageYardSearchResult } from "./salvageYards";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Animated,
   Alert,
+  Easing,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -27,16 +29,21 @@ import {
 } from "react-native";
 
 const colors = {
-  ink: "#172B3A",
-  inkSoft: "#536674",
-  paper: "#F4F6F5",
-  white: "#FFFFFF",
-  line: "#E3E9E7",
-  green: "#177A63",
-  greenPale: "#E7F3EE",
-  orange: "#E98154",
-  orangePale: "#FFF1E9",
-  muted: "#82919A",
+  ink: "#F5F5F5",
+  inkSoft: "#9A9A9A",
+  paper: "#0A0A0A",
+  white: "#F5F5F5",
+  surface: "#141414",
+  surfaceRaised: "#1D1B17",
+  line: "#2A2518",
+  green: "#D4AF37",
+  greenPale: "#2A2518",
+  orange: "#D4AF37",
+  orangePale: "#2A2110",
+  muted: "#9A9A9A",
+  goldSoft: "#F3E5AB",
+  danger: "#F28B82",
+  dangerSurface: "#321C18",
 };
 
 type SubscriptionTier = "free" | PaidSubscriptionTier;
@@ -420,6 +427,7 @@ function Field({
   keyboardType?: "default" | "numeric";
   autoCapitalize?: "none" | "sentences" | "words" | "characters";
 }) {
+  const [focused, setFocused] = useState(false);
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
@@ -430,9 +438,11 @@ function Field({
         keyboardType={keyboardType ?? "default"}
         maxLength={maxLength}
         onChangeText={onChangeText}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         placeholder={placeholder}
         placeholderTextColor={colors.muted}
-        style={styles.input}
+        style={[styles.input, focused && styles.inputFocused]}
         value={value}
       />
       {helper ? <Text style={styles.fieldHelper}>{helper}</Text> : null}
@@ -833,6 +843,7 @@ function YardChatScreen({
   onCall: () => void;
 }) {
   const [draft, setDraft] = useState(initialMessage);
+  const [draftFocused, setDraftFocused] = useState(false);
   useEffect(() => {
     setDraft(initialMessage);
   }, [initialMessage]);
@@ -972,11 +983,13 @@ function YardChatScreen({
               accessibilityLabel="Write a message to the yard"
               multiline
               onChangeText={setDraft}
+              onFocus={() => setDraftFocused(true)}
+              onBlur={() => setDraftFocused(false)}
               onSubmitEditing={sendMessage}
               placeholder="Write a message…"
               placeholderTextColor={colors.muted}
               returnKeyType="send"
-              style={styles.chatInput}
+              style={[styles.chatInput, draftFocused && styles.inputFocused]}
               value={draft}
             />
             <Pressable
@@ -1056,7 +1069,7 @@ function SubscriptionPaywall({
         ]}
       >
         {selected ? (
-          <ActivityIndicator color={tier === "free" ? colors.green : colors.white} />
+          <ActivityIndicator color={tier === "free" ? colors.green : colors.paper} />
         ) : (
           <Text
             style={[
@@ -1201,7 +1214,67 @@ function SubscriptionPaywall({
   );
 }
 
+function IntroSplash() {
+  const [visible, setVisible] = useState(true);
+  const opacity = useRef(new Animated.Value(0)).current;
+  const scale = useRef(new Animated.Value(0.85)).current;
+
+  useEffect(() => {
+    Animated.sequence([
+      Animated.parallel([
+        Animated.timing(opacity, {
+          toValue: 1,
+          duration: 360,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(scale, {
+          toValue: 1,
+          duration: 360,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.delay(650),
+      Animated.timing(opacity, {
+        toValue: 0,
+        duration: 400,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start(({ finished }) => {
+      if (finished) setVisible(false);
+    });
+  }, [opacity, scale]);
+
+  if (!visible) return null;
+
+  return (
+    <Animated.View
+      pointerEvents="auto"
+      style={[
+        styles.introSplash,
+        { opacity, transform: [{ scale }] },
+      ]}
+    >
+      <View style={styles.brandMark}>
+        <Text style={styles.brandMarkText}>P</Text>
+      </View>
+      <Text style={styles.introWordmark}>PARTSCOUT</Text>
+    </Animated.View>
+  );
+}
+
 export default function App() {
+  return (
+    <>
+      <AppContent />
+      <IntroSplash />
+    </>
+  );
+}
+
+function AppContent() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [storageState, setStorageState] = useState<"loading" | "ready" | "error">("loading");
   const [storageError, setStorageError] = useState("");
@@ -1696,7 +1769,7 @@ function Onboarding({
                     ]}
                   >
                     {saving ? (
-                      <ActivityIndicator color={colors.white} />
+                      <ActivityIndicator color={colors.paper} />
                     ) : (
                       <Text
                         style={[
@@ -1754,6 +1827,7 @@ function MainApp({
   const [part, setPart] = useState("");
   const [otherPart, setOtherPart] = useState("");
   const [details, setDetails] = useState("");
+  const [detailsFocused, setDetailsFocused] = useState(false);
   const [selectedPartListing, setSelectedPartListing] = useState<AvailablePart | null>(null);
   const [activeChatPart, setActiveChatPart] = useState<AvailablePart | null>(null);
   const [yardMessages, setYardMessages] = useState<Record<string, YardChatMessage[]>>({});
@@ -1767,6 +1841,7 @@ function MainApp({
   const [quoteStorageError, setQuoteStorageError] = useState("");
   const [quoteEntryYard, setQuoteEntryYard] = useState<SalvageYard | null>(null);
   const [quotePriceInput, setQuotePriceInput] = useState("");
+  const [quoteInputFocused, setQuoteInputFocused] = useState(false);
   const [quoteEntryError, setQuoteEntryError] = useState("");
   const [isSavingYardQuote, setIsSavingYardQuote] = useState(false);
   const vinRef = useRef(vin);
@@ -2354,7 +2429,7 @@ function MainApp({
                       ]}
                     >
                       {isDecodingVin ? (
-                        <ActivityIndicator color={colors.white} size="small" />
+                        <ActivityIndicator color={colors.paper} size="small" />
                       ) : (
                         <Text
                           style={[
@@ -2443,9 +2518,15 @@ function MainApp({
                         accessibilityLabel="Additional damage details"
                         multiline
                         onChangeText={setDetails}
+                        onFocus={() => setDetailsFocused(true)}
+                        onBlur={() => setDetailsFocused(false)}
                         placeholder="For example: passenger side, silver, damage near the wheel"
                         placeholderTextColor={colors.muted}
-                        style={[styles.input, styles.textArea]}
+                        style={[
+                          styles.input,
+                          styles.textArea,
+                          detailsFocused && styles.inputFocused,
+                        ]}
                         textAlignVertical="top"
                         value={details}
                       />
@@ -2804,9 +2885,14 @@ function MainApp({
                 accessibilityLabel="Quoted price in Canadian dollars"
                 keyboardType="decimal-pad"
                 onChangeText={setQuotePriceInput}
+                onFocus={() => setQuoteInputFocused(true)}
+                onBlur={() => setQuoteInputFocused(false)}
                 placeholder="e.g. 180.00"
                 placeholderTextColor={colors.muted}
-                style={styles.quotePriceInput}
+                style={[
+                  styles.quotePriceInput,
+                  quoteInputFocused && styles.inputFocused,
+                ]}
                 value={quotePriceInput}
               />
               <Text style={styles.quotePriceHelper}>
@@ -2836,7 +2922,7 @@ function MainApp({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  safeArea: { flex: 1, backgroundColor: colors.ink },
+  safeArea: { flex: 1, backgroundColor: colors.paper },
   scrollContent: { flexGrow: 1, backgroundColor: colors.paper, paddingBottom: 24 },
   startupScreen: {
     flex: 1,
@@ -2849,24 +2935,24 @@ const styles = StyleSheet.create({
   paywallScroll: { flexGrow: 1, backgroundColor: colors.paper, paddingBottom: 24 },
   paywallPage: { width: "100%", maxWidth: 560, alignSelf: "center" },
   paywallHero: {
-    backgroundColor: colors.ink,
+    backgroundColor: colors.paper,
     paddingHorizontal: 22,
     paddingTop: 18,
     paddingBottom: 24,
     borderBottomLeftRadius: 24,
     borderBottomRightRadius: 24,
   },
-  paywallHeroTitle: { color: colors.white, fontSize: 27, lineHeight: 33, fontWeight: "800" },
-  paywallHeroText: { color: "#CBD6DC", fontSize: 12, lineHeight: 18, marginTop: 8 },
+  paywallHeroTitle: { color: colors.ink, fontSize: 27, lineHeight: 33, fontWeight: "800" },
+  paywallHeroText: { color: colors.inkSoft, fontSize: 12, lineHeight: 18, marginTop: 8 },
   paywallCard: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     marginHorizontal: 14,
     marginTop: 16,
     borderRadius: 18,
     padding: 12,
     borderWidth: 1,
-    borderColor: "#EDF0EF",
-    shadowColor: "#203A48",
+    borderColor: colors.line,
+    shadowColor: colors.paper,
     shadowOffset: { width: 0, height: 5 },
     shadowOpacity: 0.045,
     shadowRadius: 14,
@@ -2892,15 +2978,15 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     minHeight: 39,
     borderBottomWidth: 1,
-    borderColor: "#EEF1F0",
+    borderColor: colors.line,
   },
   paywallFeatureLabel: { color: colors.inkSoft, fontSize: 9, lineHeight: 12, fontWeight: "600" },
   paywallFeatureValue: { color: colors.green, fontSize: 9, lineHeight: 12, fontWeight: "800", textAlign: "center" },
   paywallFeatureUnavailable: { color: colors.muted },
   paywallFeatureNote: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 10 },
   paywallMessage: {
-    color: "#8B4B35",
-    backgroundColor: colors.orangePale,
+    color: colors.danger,
+    backgroundColor: colors.dangerSurface,
     borderRadius: 10,
     padding: 10,
     fontSize: 10,
@@ -2916,20 +3002,20 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
   },
   paywallFreeButton: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.green,
     marginTop: 14,
   },
   paywallPaidButton: { backgroundColor: colors.green, flex: 1 },
-  paywallPlanButtonText: { color: colors.white, fontSize: 9, lineHeight: 13, fontWeight: "800", textAlign: "center" },
+  paywallPlanButtonText: { color: colors.paper, fontSize: 9, lineHeight: 13, fontWeight: "800", textAlign: "center" },
   paywallFreeButtonText: { color: colors.green },
   paywallPaidButtons: { flexDirection: "row", gap: 8, marginTop: 8 },
   paywallPreviewButton: {
     alignItems: "center",
     borderRadius: 11,
     borderWidth: 1,
-    borderColor: "#A9CFC0",
+    borderColor: colors.line,
     backgroundColor: colors.greenPale,
     padding: 11,
     marginTop: 12,
@@ -2953,10 +3039,10 @@ const styles = StyleSheet.create({
     marginTop: 12,
     padding: 10,
   },
-  previewAccessText: { color: "#78513F", fontSize: 9, lineHeight: 14, fontWeight: "700" },
+  previewAccessText: { color: colors.goldSoft, fontSize: 9, lineHeight: 14, fontWeight: "700" },
   page: { width: "100%", maxWidth: 560, alignSelf: "center" },
   hero: {
-    backgroundColor: colors.ink,
+    backgroundColor: colors.paper,
     paddingHorizontal: 24,
     paddingTop: 18,
     paddingBottom: 25,
@@ -2970,28 +3056,30 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: colors.orange,
+    backgroundColor: colors.paper,
+    borderWidth: 1,
+    borderColor: colors.green,
     marginRight: 9,
   },
-  brandMarkText: { color: colors.white, fontSize: 17, fontWeight: "900" },
-  brandName: { color: colors.white, fontSize: 13, fontWeight: "900", letterSpacing: 1.7 },
+  brandMarkText: { color: colors.green, fontSize: 17, fontWeight: "900" },
+  brandName: { color: colors.ink, fontSize: 13, fontWeight: "900", letterSpacing: 1.7 },
   heroBadge: {
     marginLeft: "auto",
     paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 20,
-    backgroundColor: "#263C4B",
+    backgroundColor: colors.surfaceRaised,
   },
-  heroBadgeText: { color: "#C4D2D9", fontSize: 8, fontWeight: "800", letterSpacing: 0.9 },
-  heroTitle: { color: colors.white, fontSize: 31, lineHeight: 36, fontWeight: "800", letterSpacing: -0.7 },
-  heroSubtitle: { color: "#CBD6DC", fontSize: 14, lineHeight: 21, marginTop: 10, maxWidth: 330 },
-  welcomeText: { color: "#CBD6DC", fontSize: 12, fontWeight: "800", marginTop: 12 },
+  heroBadgeText: { color: colors.inkSoft, fontSize: 8, fontWeight: "800", letterSpacing: 0.9 },
+  heroTitle: { color: colors.ink, fontSize: 31, lineHeight: 36, fontWeight: "800", letterSpacing: -0.7 },
+  heroSubtitle: { color: colors.inkSoft, fontSize: 14, lineHeight: 21, marginTop: 10, maxWidth: 330 },
+  welcomeText: { color: colors.goldSoft, fontSize: 12, fontWeight: "800", marginTop: 12 },
   heroFoot: { flexDirection: "row", alignItems: "center", marginTop: 19 },
-  heroFootText: { color: "#B7C9D0", fontSize: 11, fontWeight: "600" },
+  heroFootText: { color: colors.inkSoft, fontSize: 11, fontWeight: "600" },
   onboardingScroll: { flexGrow: 1, backgroundColor: colors.paper, paddingBottom: 24 },
   onboardingPage: { width: "100%", maxWidth: 560, alignSelf: "center" },
   onboardingHero: {
-    backgroundColor: colors.ink,
+    backgroundColor: colors.paper,
     paddingHorizontal: 24,
     paddingTop: 22,
     paddingBottom: 26,
@@ -3000,36 +3088,36 @@ const styles = StyleSheet.create({
   },
   onboardingStepCount: {
     marginLeft: "auto",
-    color: "#B7C9D0",
+    color: colors.inkSoft,
     fontSize: 9,
     fontWeight: "800",
     letterSpacing: 0.8,
   },
   onboardingProgressTrack: {
     height: 4,
-    backgroundColor: "#304654",
+    backgroundColor: colors.line,
     borderRadius: 4,
     overflow: "hidden",
     marginTop: 1,
   },
-  onboardingProgressFill: { height: "100%", backgroundColor: "#76C1A5", borderRadius: 4 },
+  onboardingProgressFill: { height: "100%", backgroundColor: colors.green, borderRadius: 4 },
   onboardingHeroTitle: {
-    color: colors.white,
+    color: colors.ink,
     fontSize: 27,
     lineHeight: 34,
     fontWeight: "800",
     marginTop: 24,
   },
-  onboardingHeroText: { color: "#CBD6DC", fontSize: 13, lineHeight: 19, marginTop: 6 },
+  onboardingHeroText: { color: colors.inkSoft, fontSize: 13, lineHeight: 19, marginTop: 6 },
   onboardingCard: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     marginHorizontal: 16,
     marginTop: 20,
     borderRadius: 20,
     padding: 20,
     borderWidth: 1,
-    borderColor: "#EDF0EF",
-    shadowColor: "#203A48",
+    borderColor: colors.line,
+    shadowColor: colors.paper,
     shadowOffset: { width: 0, height: 5 },
     shadowOpacity: 0.045,
     shadowRadius: 14,
@@ -3045,7 +3133,7 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: "#FBFCFB",
+    backgroundColor: colors.surfaceRaised,
   },
   onboardingInterestChoice: { width: "100%", flexDirection: "row", alignItems: "center" },
   onboardingChoiceSelected: { borderColor: colors.green, backgroundColor: colors.greenPale },
@@ -3056,14 +3144,14 @@ const styles = StyleSheet.create({
     height: 18,
     borderRadius: 5,
     borderWidth: 1.5,
-    borderColor: "#B7C4BF",
+    borderColor: colors.line,
     alignItems: "center",
     justifyContent: "center",
     marginRight: 10,
   },
   onboardingCheckSelected: { backgroundColor: colors.green, borderColor: colors.green },
-  onboardingCheckMark: { color: colors.white, fontSize: 12, lineHeight: 14, fontWeight: "900" },
-  onboardingError: { color: "#A54532", fontSize: 11, lineHeight: 16, marginBottom: 12 },
+  onboardingCheckMark: { color: colors.paper, fontSize: 12, lineHeight: 14, fontWeight: "900" },
+  onboardingError: { color: colors.danger, fontSize: 11, lineHeight: 16, marginBottom: 12 },
   onboardingButtons: { flexDirection: "row", gap: 10, marginTop: 7 },
   onboardingBackButton: {
     flex: 1,
@@ -3073,9 +3161,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
   },
-  onboardingBackDisabled: { backgroundColor: "#F8F9F8" },
+  onboardingBackDisabled: { backgroundColor: colors.surfaceRaised },
   onboardingBackText: { color: colors.inkSoft, fontSize: 13, fontWeight: "800" },
   onboardingNextButton: {
     flex: 1,
@@ -3086,8 +3174,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: colors.green,
   },
-  onboardingNextText: { color: colors.white, fontSize: 13, fontWeight: "800" },
-  onboardingNextArrow: { color: colors.white, fontSize: 23, lineHeight: 25, marginLeft: 5 },
+  onboardingNextText: { color: colors.paper, fontSize: 13, fontWeight: "800" },
+  onboardingNextArrow: { color: colors.paper, fontSize: 23, lineHeight: 25, marginLeft: 5 },
   skipButton: { alignItems: "center", paddingVertical: 15 },
   skipButtonText: { color: colors.inkSoft, fontSize: 11, fontWeight: "700" },
   onboardingPrivacy: {
@@ -3099,7 +3187,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 24,
   },
   progressWrap: { paddingHorizontal: 24, paddingTop: 20, paddingBottom: 15 },
-  progressTrack: { height: 4, backgroundColor: "#DDE5E2", borderRadius: 4, overflow: "hidden" },
+  progressTrack: { height: 4, backgroundColor: colors.line, borderRadius: 4, overflow: "hidden" },
   progressFill: { width: "33.333%", height: "100%", backgroundColor: colors.green, borderRadius: 4 },
   progressHalf: { width: "66.666%" },
   progressComplete: { width: "100%" },
@@ -3107,13 +3195,13 @@ const styles = StyleSheet.create({
   progressLabel: { color: colors.muted, fontSize: 9, letterSpacing: 1, fontWeight: "800" },
   progressLabelActive: { color: colors.green },
   card: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     marginHorizontal: 16,
     borderRadius: 20,
     padding: 20,
     borderWidth: 1,
-    borderColor: "#EDF0EF",
-    shadowColor: "#203A48",
+    borderColor: colors.line,
+    shadowColor: colors.paper,
     shadowOffset: { width: 0, height: 5 },
     shadowOpacity: 0.045,
     shadowRadius: 14,
@@ -3123,7 +3211,7 @@ const styles = StyleSheet.create({
     alignSelf: "flex-start",
     backgroundColor: colors.greenPale,
     borderWidth: 1,
-    borderColor: "#CDE3D8",
+    borderColor: colors.line,
     borderRadius: 18,
     paddingHorizontal: 11,
     paddingVertical: 7,
@@ -3145,20 +3233,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     color: colors.ink,
     fontSize: 14,
-    backgroundColor: "#FBFCFB",
+    backgroundColor: colors.surfaceRaised,
   },
+  inputFocused: { borderColor: colors.green },
   fieldHelper: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginTop: 6 },
   vinMeterRow: { flexDirection: "row", alignItems: "center", marginTop: -6, marginBottom: 21 },
-  vinMeter: { height: 4, flex: 1, backgroundColor: "#E8ECEB", borderRadius: 4, overflow: "hidden" },
+  vinMeter: { height: 4, flex: 1, backgroundColor: colors.line, borderRadius: 4, overflow: "hidden" },
   vinMeterFill: { height: "100%", backgroundColor: colors.orange, borderRadius: 4 },
   vinMeterValid: { backgroundColor: colors.green },
   vinCount: { width: 34, textAlign: "right", fontSize: 9, color: colors.muted, fontWeight: "800" },
-  fieldGroup: { borderTopWidth: 1, borderColor: "#EEF1F0", paddingTop: 17, marginBottom: 2 },
+  fieldGroup: { borderTopWidth: 1, borderColor: colors.line, paddingTop: 17, marginBottom: 2 },
   vehicleDetailsCard: {
     borderWidth: 1,
-    borderColor: "#E1EBE6",
+    borderColor: colors.line,
     borderRadius: 13,
-    backgroundColor: "#F8FBF9",
+    backgroundColor: colors.surface,
     padding: 14,
     marginTop: 14,
     marginBottom: 14,
@@ -3185,7 +3274,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "flex-start",
     borderTopWidth: 1,
-    borderColor: "#E9EFEC",
+    borderColor: colors.line,
     paddingVertical: 8,
     gap: 12,
   },
@@ -3206,7 +3295,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     marginTop: 11,
   },
-  vinErrorText: { color: "#78513F", fontSize: 11, lineHeight: 16 },
+  vinErrorText: { color: colors.danger, fontSize: 11, lineHeight: 16 },
   availablePartsSection: { marginTop: 8, marginBottom: 18 },
   nearbyYardsMessage: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginBottom: 9 },
   yardCountRow: {
@@ -3222,7 +3311,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
@@ -3236,7 +3325,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     marginBottom: 8,
   },
   showMoreYardsText: { color: colors.green, fontSize: 10, fontWeight: "800" },
@@ -3247,7 +3336,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     paddingHorizontal: 10,
     marginLeft: 8,
   },
@@ -3258,7 +3347,7 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 7,
     padding: 10,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.line,
@@ -3276,7 +3365,7 @@ const styles = StyleSheet.create({
   radiusDropdownOptionText: { color: colors.inkSoft, fontSize: 9, fontWeight: "700" },
   radiusDropdownOptionTextSelected: { color: colors.green, fontWeight: "900" },
   nearbyYardCard: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.line,
@@ -3303,7 +3392,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   yardCategoryBadgeNew: {
-    backgroundColor: "#EEF1F3",
+    backgroundColor: colors.surfaceRaised,
     color: colors.inkSoft,
   },
   nearbyYardDisclaimer: { color: colors.muted, fontSize: 8, lineHeight: 12, marginTop: 3 },
@@ -3334,7 +3423,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     color: colors.ink,
     fontSize: 12,
-    backgroundColor: "#FBFCFB",
+    backgroundColor: colors.surfaceRaised,
     marginBottom: 10,
   },
   availabilityFilters: {
@@ -3347,7 +3436,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 16,
-    backgroundColor: "#F5F7F6",
+    backgroundColor: colors.surfaceRaised,
     borderWidth: 1,
     borderColor: colors.line,
   },
@@ -3355,7 +3444,7 @@ const styles = StyleSheet.create({
   availabilityFilterText: { color: colors.inkSoft, fontSize: 9, fontWeight: "700" },
   availabilityFilterTextSelected: { color: colors.green, fontWeight: "800" },
   availablePartCard: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: 13,
     borderWidth: 1,
     borderColor: colors.line,
@@ -3371,12 +3460,12 @@ const styles = StyleSheet.create({
   availablePartName: { color: colors.ink, fontSize: 13, fontWeight: "800", flex: 1 },
   partStatusBadge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 5 },
   partStatusInStock: { backgroundColor: colors.greenPale },
-  partStatusLowStock: { backgroundColor: "#FFF4DD" },
+  partStatusLowStock: { backgroundColor: colors.orangePale },
   partStatusOnHold: { backgroundColor: colors.orangePale },
   partStatusText: { fontSize: 8, fontWeight: "900" },
   partStatusTextInStock: { color: colors.green },
-  partStatusTextLowStock: { color: "#8A631C" },
-  partStatusTextOnHold: { color: "#AD5B36" },
+  partStatusTextLowStock: { color: colors.goldSoft },
+  partStatusTextOnHold: { color: colors.goldSoft },
   availablePartYard: { color: colors.inkSoft, fontSize: 10, marginTop: 6 },
   availablePartDetails: {
     flexDirection: "row",
@@ -3388,7 +3477,7 @@ const styles = StyleSheet.create({
   availablePartDistance: { color: colors.muted, fontSize: 9 },
   availablePartPrice: { color: colors.ink, fontSize: 17, fontWeight: "900", marginTop: 9 },
   noPartsCard: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.line,
@@ -3410,10 +3499,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     marginTop: 3,
   },
-  primaryButtonText: { color: colors.white, fontSize: 13, fontWeight: "800" },
-  primaryArrow: { color: colors.white, fontSize: 25, lineHeight: 26, fontWeight: "400", marginLeft: 8 },
-  buttonDisabled: { backgroundColor: "#E2E8E5" },
-  buttonDisabledText: { color: "#9AA8A1" },
+  primaryButtonText: { color: colors.paper, fontSize: 13, fontWeight: "800" },
+  primaryArrow: { color: colors.paper, fontSize: 25, lineHeight: 26, fontWeight: "400", marginLeft: 8 },
+  buttonDisabled: { backgroundColor: colors.surfaceRaised },
+  buttonDisabledText: { color: colors.muted },
   buttonPressed: { opacity: 0.84, transform: [{ scale: 0.99 }] },
   messageYardButton: {
     minHeight: 40,
@@ -3424,24 +3513,24 @@ const styles = StyleSheet.create({
     backgroundColor: colors.green,
     marginTop: 11,
   },
-  messageYardButtonText: { color: colors.white, fontSize: 11, fontWeight: "800" },
+  messageYardButtonText: { color: colors.paper, fontSize: 11, fontWeight: "800" },
   quoteModalSafeArea: { flex: 1, backgroundColor: colors.paper },
   quoteModalHeader: {
-    backgroundColor: colors.ink,
+    backgroundColor: colors.paper,
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 18,
   },
   quoteModalBackButton: { alignSelf: "flex-start", paddingVertical: 6, paddingRight: 12 },
-  quoteModalBackText: { color: "#CBD6DC", fontSize: 11, fontWeight: "700" },
-  quoteModalTitle: { color: colors.white, fontSize: 21, fontWeight: "800", marginTop: 8 },
-  quoteModalSubtitle: { color: "#CBD6DC", fontSize: 11, lineHeight: 16, marginTop: 6 },
+  quoteModalBackText: { color: colors.inkSoft, fontSize: 11, fontWeight: "700" },
+  quoteModalTitle: { color: colors.ink, fontSize: 21, fontWeight: "800", marginTop: 8 },
+  quoteModalSubtitle: { color: colors.inkSoft, fontSize: 11, lineHeight: 16, marginTop: 6 },
   quoteModalContent: { padding: 18, paddingBottom: 32 },
   quoteModalVehicleCard: {
     borderWidth: 1,
-    borderColor: "#E1EBE6",
+    borderColor: colors.line,
     borderRadius: 12,
-    backgroundColor: "#F8FBF9",
+    backgroundColor: colors.surface,
     padding: 13,
     marginBottom: 16,
   },
@@ -3456,10 +3545,10 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontSize: 18,
     fontWeight: "800",
-    backgroundColor: "#FBFCFB",
+    backgroundColor: colors.surfaceRaised,
   },
   quotePriceHelper: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginTop: 7 },
-  quoteEntryError: { color: "#A54532", fontSize: 10, lineHeight: 15, marginTop: 8 },
+  quoteEntryError: { color: colors.danger, fontSize: 10, lineHeight: 15, marginTop: 8 },
   quoteStorageError: { color: colors.inkSoft, fontSize: 10, lineHeight: 15 },
   quoteLoadingRow: { flexDirection: "row", alignItems: "center", gap: 9, padding: 14 },
   quoteLogYardCard: {
@@ -3469,7 +3558,7 @@ const styles = StyleSheet.create({
     gap: 8,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: 12,
     padding: 12,
     marginBottom: 8,
@@ -3489,11 +3578,11 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     padding: 13,
     marginBottom: 8,
   },
-  loggedQuoteCardLowest: { borderColor: colors.green, backgroundColor: "#F7FBF8" },
+  loggedQuoteCardLowest: { borderColor: colors.green, backgroundColor: colors.surfaceRaised },
   loggedQuoteTop: {
     flexDirection: "row",
     alignItems: "center",
@@ -3517,16 +3606,16 @@ const styles = StyleSheet.create({
   chatSafeArea: { flex: 1, backgroundColor: colors.paper },
   chatPage: { flex: 1, backgroundColor: colors.paper },
   chatHeader: {
-    backgroundColor: colors.ink,
+    backgroundColor: colors.paper,
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 18,
   },
   chatBackButton: { alignSelf: "flex-start", paddingVertical: 6, paddingRight: 12 },
-  chatBackText: { color: "#CBD6DC", fontSize: 11, fontWeight: "700" },
-  chatTitle: { color: colors.white, fontSize: 22, fontWeight: "800", marginTop: 8 },
-  chatPartName: { color: colors.white, fontSize: 13, fontWeight: "700", marginTop: 7 },
-  chatYardName: { color: "#CBD6DC", fontSize: 11, marginTop: 3 },
+  chatBackText: { color: colors.inkSoft, fontSize: 11, fontWeight: "700" },
+  chatTitle: { color: colors.ink, fontSize: 22, fontWeight: "800", marginTop: 8 },
+  chatPartName: { color: colors.goldSoft, fontSize: 13, fontWeight: "700", marginTop: 7 },
+  chatYardName: { color: colors.inkSoft, fontSize: 11, marginTop: 3 },
   chatHeaderActions: {
     flexDirection: "row",
     alignItems: "center",
@@ -3534,11 +3623,11 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 12,
   },
-  chatDemoPhone: { color: "#CBD6DC", fontSize: 10, flex: 1 },
+  chatDemoPhone: { color: colors.inkSoft, fontSize: 10, flex: 1 },
   chatCallButton: {
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: "#78908A",
+    borderColor: colors.line,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
@@ -3546,18 +3635,18 @@ const styles = StyleSheet.create({
   chatDemoNotice: {
     backgroundColor: colors.orangePale,
     borderBottomWidth: 1,
-    borderColor: "#F2DFD4",
+    borderColor: colors.line,
     paddingHorizontal: 16,
     paddingVertical: 10,
   },
-  chatDemoNoticeText: { color: "#78513F", fontSize: 10, lineHeight: 15 },
+  chatDemoNoticeText: { color: colors.goldSoft, fontSize: 10, lineHeight: 15 },
   chatStatusBar: {
     minHeight: 40,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 10,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderBottomWidth: 1,
     borderColor: colors.line,
     paddingHorizontal: 16,
@@ -3570,7 +3659,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     paddingVertical: 7,
   },
-  chatRetryButtonText: { color: "#9A4F2E", fontSize: 10, fontWeight: "800" },
+  chatRetryButtonText: { color: colors.goldSoft, fontSize: 10, fontWeight: "800" },
   chatMessages: { flexGrow: 1, justifyContent: "flex-end", padding: 16, gap: 13 },
   chatEmptyState: {
     alignItems: "center",
@@ -3585,19 +3674,19 @@ const styles = StyleSheet.create({
   chatReplyLabel: { color: colors.muted, fontSize: 8, fontWeight: "900", letterSpacing: 0.6, marginBottom: 4 },
   chatBubble: { borderRadius: 15, paddingHorizontal: 13, paddingVertical: 10 },
   chatBubbleYard: {
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.line,
     borderBottomLeftRadius: 4,
   },
   chatBubbleDriver: { backgroundColor: colors.green, borderBottomRightRadius: 4 },
   chatMessageText: { color: colors.ink, fontSize: 12, lineHeight: 18 },
-  chatMessageTextDriver: { color: colors.white },
+  chatMessageTextDriver: { color: colors.paper },
   chatComposer: {
     flexDirection: "row",
     alignItems: "flex-end",
     gap: 9,
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderTopWidth: 1,
     borderColor: colors.line,
     paddingHorizontal: 12,
@@ -3614,7 +3703,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     color: colors.ink,
     fontSize: 12,
-    backgroundColor: "#FBFCFB",
+    backgroundColor: colors.surfaceRaised,
   },
   chatSendButton: {
     minWidth: 62,
@@ -3625,7 +3714,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.green,
     paddingHorizontal: 12,
   },
-  chatSendText: { color: colors.white, fontSize: 11, fontWeight: "800" },
+  chatSendText: { color: colors.paper, fontSize: 11, fontWeight: "800" },
   cardFootnote: { color: colors.muted, fontSize: 9, lineHeight: 14, textAlign: "center", marginTop: 12 },
   partGrid: { flexDirection: "row", flexWrap: "wrap", gap: 9, marginTop: 9, marginBottom: 17 },
   partOption: {
@@ -3637,7 +3726,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: "#FBFCFB",
+    backgroundColor: colors.surfaceRaised,
   },
   partOptionSelected: { borderColor: colors.green, backgroundColor: colors.greenPale },
   partDot: {
@@ -3645,7 +3734,7 @@ const styles = StyleSheet.create({
     width: 15,
     borderRadius: 8,
     borderWidth: 1.5,
-    borderColor: "#B7C4BF",
+    borderColor: colors.line,
     alignItems: "center",
     justifyContent: "center",
     marginRight: 7,
@@ -3673,8 +3762,8 @@ const styles = StyleSheet.create({
     marginRight: 8,
     marginTop: 1,
   },
-  infoIconText: { color: colors.white, fontSize: 10, fontWeight: "900" },
-  infoText: { color: "#78513F", fontSize: 10, lineHeight: 15, flex: 1 },
+  infoIconText: { color: colors.paper, fontSize: 10, fontWeight: "900" },
+  infoText: { color: colors.goldSoft, fontSize: 10, lineHeight: 15, flex: 1 },
   backButton: { alignItems: "center", paddingVertical: 14 },
   backButtonText: { color: colors.inkSoft, fontSize: 11, fontWeight: "700" },
   results: { paddingHorizontal: 16, paddingTop: 23 },
@@ -3692,7 +3781,7 @@ const styles = StyleSheet.create({
   resultEyebrow: { color: colors.green, fontSize: 9, fontWeight: "900", letterSpacing: 1.2 },
   resultTitle: { color: colors.ink, fontSize: 23, lineHeight: 29, fontWeight: "800", textAlign: "center", marginTop: 8 },
   resultSubtitle: { color: colors.inkSoft, fontSize: 12, lineHeight: 18, textAlign: "center", marginTop: 6 },
-  summaryCard: { backgroundColor: colors.white, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 16, marginBottom: 22 },
+  summaryCard: { backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 16, marginBottom: 22 },
   summaryTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   summaryRadius: { color: colors.green, fontSize: 8, fontWeight: "900", letterSpacing: 0.5 },
   summaryVehicle: { color: colors.ink, fontSize: 16, fontWeight: "800", marginTop: 13 },
@@ -3704,20 +3793,39 @@ const styles = StyleSheet.create({
   quoteHeading: { color: colors.ink, fontSize: 16, fontWeight: "800" },
   quoteSubheading: { color: colors.inkSoft, fontSize: 10, marginTop: 3 },
   demoTag: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 10, backgroundColor: colors.orangePale },
-  demoTagText: { color: "#AD5B36", fontSize: 8, fontWeight: "900", letterSpacing: 0.8 },
-  quoteCard: { backgroundColor: colors.white, borderRadius: 14, borderWidth: 1, borderColor: colors.line, padding: 14, marginBottom: 9 },
+  demoTagText: { color: colors.goldSoft, fontSize: 8, fontWeight: "900", letterSpacing: 0.8 },
+  quoteCard: { backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.line, padding: 14, marginBottom: 9 },
   quoteTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   quoteYardRow: { flexDirection: "row", alignItems: "center", flexShrink: 1 },
-  yardMark: { width: 34, height: 34, borderRadius: 11, backgroundColor: "#EAF0EE", alignItems: "center", justifyContent: "center", marginRight: 9 },
+  yardMark: { width: 34, height: 34, borderRadius: 11, backgroundColor: colors.surfaceRaised, alignItems: "center", justifyContent: "center", marginRight: 9 },
   yardMarkText: { color: colors.green, fontSize: 13, fontWeight: "900" },
   quoteYard: { color: colors.ink, fontSize: 12, fontWeight: "800" },
   quoteDistance: { color: colors.inkSoft, fontSize: 9, marginTop: 3 },
   bestPriceTag: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 8, backgroundColor: colors.greenPale },
   bestPriceText: { color: colors.green, fontSize: 7, fontWeight: "900", letterSpacing: 0.5 },
-  quoteBottom: { borderTopWidth: 1, borderColor: "#EEF1F0", marginTop: 12, paddingTop: 10, flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  quoteBottom: { borderTopWidth: 1, borderColor: colors.line, marginTop: 12, paddingTop: 10, flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   quotePrice: { color: colors.ink, fontSize: 22, fontWeight: "900", letterSpacing: -0.5 },
   quoteMeta: { alignItems: "flex-end" },
   quoteCondition: { color: colors.ink, fontSize: 9, fontWeight: "800" },
   quoteStock: { color: colors.inkSoft, fontSize: 8, marginTop: 3 },
-  footer: { color: "#9AA8A4", fontSize: 8, letterSpacing: 0.6, textAlign: "center", marginTop: 20, paddingHorizontal: 18 },
+  footer: { color: colors.muted, fontSize: 8, letterSpacing: 0.6, textAlign: "center", marginTop: 20, paddingHorizontal: 18 },
+  introSplash: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 1000,
+    elevation: 1000,
+    backgroundColor: "#000000",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  introWordmark: {
+    color: colors.goldSoft,
+    fontSize: 14,
+    fontWeight: "900",
+    letterSpacing: 3,
+    marginTop: 14,
+  },
 });
