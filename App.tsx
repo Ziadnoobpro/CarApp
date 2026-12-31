@@ -495,22 +495,52 @@ function AppHeader({ firstName }: { firstName: string }) {
   );
 }
 
-function Progress({ step }: { step: 1 | 2 }) {
+function Progress({ step }: { step: 1 | 2 | 3 }) {
+  const labels = ["1  YOUR CAR", "2  PART NEEDED", "3  FIND YARDS"];
   return (
     <View style={styles.progressWrap}>
       <View style={styles.progressTrack}>
-        <View style={[styles.progressFill, step === 2 && styles.progressComplete]} />
+        <View
+          style={[
+            styles.progressFill,
+            step === 2 && styles.progressHalf,
+            step === 3 && styles.progressComplete,
+          ]}
+        />
       </View>
       <View style={styles.progressLabels}>
-        <Text style={[styles.progressLabel, step === 1 && styles.progressLabelActive]}>
-          1  YOUR CAR
-        </Text>
-        <Text style={[styles.progressLabel, step === 2 && styles.progressLabelActive]}>
-          2  PART NEEDED
-        </Text>
+        {labels.map((label, index) => (
+          <Text
+            key={label}
+            style={[
+              styles.progressLabel,
+              step === index + 1 && styles.progressLabelActive,
+            ]}
+          >
+            {label}
+          </Text>
+        ))}
       </View>
     </View>
   );
+}
+
+function buildYardRequestMessage(
+  year: string,
+  make: string,
+  model: string,
+  vin: string,
+  partName: string,
+  damageDetails = "",
+) {
+  const vehicleName = `${year} ${make} ${model}`.replace(/\s+/g, " ").trim();
+  return [
+    `Hi, I need an OEM ${partName} for my ${vehicleName}.`,
+    `VIN: ${vin}.`,
+    damageDetails.trim() ? `Damage details: ${damageDetails.trim()}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 function InfoNote({ children }: { children: string }) {
@@ -612,7 +642,9 @@ function SalvageYardsSection({
             <Text style={styles.yardCountText}>
               {isLoading
                 ? `Searching within ${selectedRadiusKm} km…`
-                : `${filteredYards.length} ${yardFilter === "salvage" ? "yards" : "shops"} within ${selectedRadiusKm} km`}
+                : result?.source === "kelowna_fallback"
+                  ? "Example listings · location/radius not verified"
+                  : `${filteredYards.length} ${yardFilter === "salvage" ? "yards" : "shops"} within ${selectedRadiusKm} km`}
             </Text>
             {result?.source === "google_places" && filteredYards.length > 0 ? (
               <Pressable
@@ -689,7 +721,9 @@ function SalvageYardsSection({
           ? "Select a radius to load nearby salvage yards"
           : isLoading
             ? "Checking location and searching nearby yards…"
-            : result?.message ?? "Nearby yard results will appear here."}
+            : result?.source === "kelowna_fallback"
+              ? "Example yards only; results are not matched to your location or radius."
+              : result?.message ?? "Nearby yard results will appear here."}
       </Text>
       {selectedRadiusKm !== null
         ? filteredYards.slice(0, visibleYardCount).map((yard) => (
@@ -740,6 +774,7 @@ function SalvageYardsSection({
 
 function YardChatScreen({
   part,
+  initialMessage,
   messages,
   status,
   smsEnabled,
@@ -750,6 +785,7 @@ function YardChatScreen({
   onCall,
 }: {
   part: AvailablePart;
+  initialMessage: string;
   messages: YardChatMessage[];
   status: YardChatStatus;
   smsEnabled: boolean;
@@ -759,7 +795,10 @@ function YardChatScreen({
   onRetry: () => void;
   onCall: () => void;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialMessage);
+  useEffect(() => {
+    setDraft(initialMessage);
+  }, [initialMessage]);
   const statusText: Record<YardChatStatus, string> = {
     bot: "Automated demo chat",
     connecting_sms: smsWebhookConfigured
@@ -801,7 +840,7 @@ function YardChatScreen({
               onPress={onClose}
               style={styles.chatBackButton}
             >
-              <Text style={styles.chatBackText}>‹  Available Parts</Text>
+              <Text style={styles.chatBackText}>‹  Nearby yards</Text>
             </Pressable>
             <Text style={styles.chatTitle}>Message Yard</Text>
             <Text style={styles.chatPartName}>{part.name}</Text>
@@ -1663,7 +1702,7 @@ function MainApp({
   subscriptionTier: SubscriptionTier;
   subscriptionAccess: SubscriptionAccess;
 }) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [vin, setVin] = useState("");
   const [decodedVehicle, setDecodedVehicle] = useState<DecodedVehicle | null>(null);
   const [salvageYardSearch, setSalvageYardSearch] =
@@ -1688,7 +1727,7 @@ function MainApp({
   const [broadcastTargets, setBroadcastTargets] = useState<SalvageYard[]>([]);
   const [broadcastPart, setBroadcastPart] = useState("");
   const [broadcastOtherPart, setBroadcastOtherPart] = useState("");
-  const [broadcastDetails, setBroadcastDetails] = useState("");
+  const [broadcastMessage, setBroadcastMessage] = useState("");
   const [broadcastSubmitted, setBroadcastSubmitted] = useState(false);
   const [broadcastStatuses, setBroadcastStatuses] = useState<
     Record<string, YardBroadcastUpdate>
@@ -1807,7 +1846,16 @@ function MainApp({
     setBroadcastTargets(yards.slice(0, 5));
     setBroadcastPart(part === "Other" ? "Other" : requestedPart);
     setBroadcastOtherPart(part === "Other" ? otherPart : "");
-    setBroadcastDetails(details);
+    setBroadcastMessage(
+      buildYardRequestMessage(
+        decodedVehicle?.year ?? year,
+        decodedVehicle?.make ?? make,
+        decodedVehicle?.model ?? model,
+        decodedVehicle?.vin ?? vin,
+        requestedPart,
+        details,
+      ),
+    );
     setBroadcastStatuses({});
     setBroadcastSubmitted(false);
     setBroadcastModalVisible(true);
@@ -1823,17 +1871,7 @@ function MainApp({
     if (!partName || broadcastTargets.length === 0) return;
 
     setBroadcastSubmitted(true);
-    const vehicleName = `${decodedVehicle?.year ?? year} ${decodedVehicle?.make ?? make} ${decodedVehicle?.model ?? model}`
-      .replace(/\s+/g, " ")
-      .trim();
-    const message = [
-      `OEM replacement part request for ${partName}.`,
-      vehicleName ? `Vehicle: ${vehicleName}.` : "",
-      `VIN: ${decodedVehicle?.vin ?? vin}.`,
-      broadcastDetails.trim() ? `Damage details: ${broadcastDetails.trim()}.` : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+    const message = broadcastMessage.trim();
 
     if (!smsWebhookConfigured) {
       const hasPhone = (yard: SalvageYard) => Boolean(yard.phoneNumber?.trim());
@@ -1906,16 +1944,7 @@ function MainApp({
       Alert.alert("No phone number listed", `Google Places did not provide a number for ${yard.name}.`);
       return;
     }
-    const partName =
-      broadcastPart === "Other" ? broadcastOtherPart.trim() : broadcastPart.trim();
-    const message = [
-      `OEM replacement part request for ${partName}.`,
-      `Vehicle: ${decodedVehicle?.year ?? year} ${decodedVehicle?.make ?? make} ${decodedVehicle?.model ?? model}.`,
-      `VIN: ${decodedVehicle?.vin ?? vin}.`,
-      broadcastDetails.trim() ? `Damage details: ${broadcastDetails.trim()}.` : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+    const message = broadcastMessage.trim();
     const separator = Platform.OS === "ios" ? "&" : "?";
     try {
       await Linking.openURL(
@@ -2197,16 +2226,18 @@ function MainApp({
               </View>
             ) : null}
 
-            {step < 3 ? (
+            {step < 4 ? (
               <>
-                <Progress step={step === 1 ? 1 : 2} />
+                <Progress step={step === 1 ? 1 : step === 2 ? 2 : 3} />
                 {step === 1 ? (
                   <View style={styles.card}>
                     <View style={styles.cardEyebrowRow}>
                       <Text style={styles.eyebrow}>START WITH YOUR VEHICLE</Text>
                       <Text style={styles.stepCount}>01 / 02</Text>
                     </View>
-                    <Text style={styles.cardTitle}>Let’s make sure we have the right car.</Text>
+                    <Text style={styles.cardTitle}>
+                      Let’s make sure we have the right car for you
+                    </Text>
                     <Text style={styles.cardIntro}>
                       Enter your VIN, then confirm the vehicle details. We’ll only use them for
                       this sample request.
@@ -2270,19 +2301,7 @@ function MainApp({
                       </View>
                     ) : null}
 
-                    {decodedVehicle ? (
-                      <>
-                        <VehicleDetailsCard vehicle={decodedVehicle} />
-                        <SalvageYardsSection
-                          isLoading={isSearchingSalvageYards}
-                          onMessageYard={openYardChat}
-                          onMessageAll={openYardBroadcast}
-                          onSelectRadiusKm={selectYardRadius}
-                          result={salvageYardSearch}
-                          selectedRadiusKm={selectedYardRadiusKm}
-                        />
-                      </>
-                    ) : null}
+                    {decodedVehicle ? <VehicleDetailsCard vehicle={decodedVehicle} /> : null}
 
                     <PrimaryButton
                       disabled={!vehicleIsComplete}
@@ -2293,7 +2312,7 @@ function MainApp({
                       Vehicle details come from NHTSA. This does not check vehicle history or ownership.
                     </Text>
                   </View>
-                ) : (
+                ) : step === 2 ? (
                   <View style={styles.card}>
                     <View style={styles.cardEyebrowRow}>
                       <Text style={styles.eyebrow}>TELL US WHAT YOU NEED</Text>
@@ -2362,8 +2381,8 @@ function MainApp({
                     </View>
 
                     <InfoNote>
-                      Demo only: no yards will be contacted. You’ll see sample quotes so you can
-                      preview how comparing offers could work.
+                      Next you’ll review nearby yards. Messages are never sent until you confirm
+                      them on the yard screen.
                     </InfoNote>
 
                     <PrimaryButton
@@ -2372,7 +2391,7 @@ function MainApp({
                         setSelectedPartListing(findMatchingAvailablePart(requestedPart));
                         setStep(3);
                       }}
-                      title="Show sample quotes"
+                      title="Find nearby salvage yards"
                     />
                     <Pressable
                       accessibilityRole="button"
@@ -2380,6 +2399,44 @@ function MainApp({
                       style={styles.backButton}
                     >
                       <Text style={styles.backButtonText}>‹  Back to vehicle details</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={styles.card}>
+                    <View style={styles.cardEyebrowRow}>
+                      <Text style={styles.eyebrow}>STEP 03 · LOCAL SEARCH</Text>
+                      <Text style={styles.stepCount}>03 / 04</Text>
+                    </View>
+                    <Text style={styles.cardIntro}>
+                      Choose a search radius to find nearby businesses before requesting the part.
+                    </Text>
+                    <View style={styles.vehiclePartPill}>
+                      <Text style={styles.vehiclePartPillText}>
+                        {decodedVehicle?.year ?? year} {decodedVehicle?.make ?? make}{" "}
+                        {decodedVehicle?.model ?? model} • {requestedPart || "Part needed"}
+                      </Text>
+                    </View>
+                    <SalvageYardsSection
+                      isLoading={isSearchingSalvageYards}
+                      onMessageYard={openYardChat}
+                      onMessageAll={openYardBroadcast}
+                      onSelectRadiusKm={selectYardRadius}
+                      result={salvageYardSearch}
+                      selectedRadiusKm={selectedYardRadiusKm}
+                    />
+                    <PrimaryButton
+                      onPress={() => {
+                        setSelectedPartListing(findMatchingAvailablePart(requestedPart));
+                        setStep(4);
+                      }}
+                      title="Continue to sample quotes"
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setStep(2)}
+                      style={styles.backButton}
+                    >
+                      <Text style={styles.backButtonText}>‹  Back to part details</Text>
                     </Pressable>
                   </View>
                 )}
@@ -2393,14 +2450,18 @@ function MainApp({
                   <Text style={styles.resultEyebrow}>DEMO REQUEST COMPLETE</Text>
                   <Text style={styles.resultTitle}>Here’s how offers could compare.</Text>
                   <Text style={styles.resultSubtitle}>
-                    These are example quotes only. No real salvage yards were contacted.
+                    These are example quotes only; they are not replies to your yard messages.
                   </Text>
                 </View>
 
                 <View style={styles.summaryCard}>
                   <View style={styles.summaryTop}>
                     <Text style={styles.eyebrow}>YOUR SAMPLE REQUEST</Text>
-                    <Text style={styles.summaryRadius}>WITHIN 25 MI</Text>
+                    <Text style={styles.summaryRadius}>
+                      {selectedYardRadiusKm === null
+                        ? "RADIUS NOT SELECTED"
+                        : `WITHIN ${selectedYardRadiusKm} KM`}
+                    </Text>
                   </View>
                   <Text style={styles.summaryVehicle}>
                     {year} {make.trim()} {model.trim()}
@@ -2483,6 +2544,13 @@ function MainApp({
                   Yard messages use a configured SMS webhook; otherwise, replies are simulated.
                   Live VIN decoding and inventory are not connected.
                 </InfoNote>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setStep(3)}
+                  style={styles.backButton}
+                >
+                  <Text style={styles.backButtonText}>‹  Back to nearby yards</Text>
+                </Pressable>
                 <PrimaryButton onPress={resetRequest} title="Start another request" />
               </View>
             )}
@@ -2499,6 +2567,14 @@ function MainApp({
         {activeChatPart ? (
           <YardChatScreen
             messages={yardMessages[activeChatPart.id] ?? []}
+            initialMessage={buildYardRequestMessage(
+              decodedVehicle?.year ?? year,
+              decodedVehicle?.make ?? make,
+              decodedVehicle?.model ?? model,
+              decodedVehicle?.vin ?? vin,
+              activeChatPart.name,
+              details,
+            )}
             onClose={() => setActiveChatPart(null)}
             onCall={() => void callYard(activeChatPart)}
             onRetry={() => retryYardSms(activeChatPart)}
@@ -2548,7 +2624,21 @@ function MainApp({
                   accessibilityRole="button"
                   accessibilityState={{ selected: broadcastPart === item }}
                   key={item}
-                  onPress={() => setBroadcastPart(item)}
+                  onPress={() => {
+                    setBroadcastPart(item);
+                    setBroadcastMessage(
+                      buildYardRequestMessage(
+                        decodedVehicle?.year ?? year,
+                        decodedVehicle?.make ?? make,
+                        decodedVehicle?.model ?? model,
+                        decodedVehicle?.vin ?? vin,
+                        item === "Other"
+                          ? broadcastOtherPart.trim() || "replacement part"
+                          : item,
+                        details,
+                      ),
+                    );
+                  }}
                   style={[
                     styles.yardFilterPill,
                     broadcastPart === item && styles.yardFilterPillSelected,
@@ -2568,22 +2658,37 @@ function MainApp({
             {broadcastPart === "Other" ? (
               <TextInput
                 accessibilityLabel="Other OEM part needed"
-                onChangeText={setBroadcastOtherPart}
+                onChangeText={(value) => {
+                  setBroadcastOtherPart(value);
+                  if (value.trim()) {
+                    setBroadcastMessage(
+                      buildYardRequestMessage(
+                        decodedVehicle?.year ?? year,
+                        decodedVehicle?.make ?? make,
+                        decodedVehicle?.model ?? model,
+                        decodedVehicle?.vin ?? vin,
+                        value.trim(),
+                        details,
+                      ),
+                    );
+                  }
+                }}
                 placeholder="e.g. side mirror"
                 placeholderTextColor={colors.muted}
                 style={styles.input}
                 value={broadcastOtherPart}
               />
             ) : null}
+            <Text style={styles.fieldLabel}>Message to yards</Text>
             <TextInput
-              accessibilityLabel="Broadcast request damage details"
+              accessibilityLabel="Prefilled message for nearby yards"
               multiline
-              onChangeText={setBroadcastDetails}
-              placeholder="Optional damage details"
+              onChangeText={setBroadcastMessage}
+              placeholder="Your vehicle, VIN, and selected part will be included"
               placeholderTextColor={colors.muted}
               style={[styles.input, styles.broadcastDetailsInput]}
               textAlignVertical="top"
-              value={broadcastDetails}
+              value={broadcastMessage}
             />
             {!broadcastSubmitted ? (
               <View style={styles.broadcastRecipientPreview}>
@@ -2934,7 +3039,8 @@ const styles = StyleSheet.create({
   },
   progressWrap: { paddingHorizontal: 24, paddingTop: 20, paddingBottom: 15 },
   progressTrack: { height: 4, backgroundColor: "#DDE5E2", borderRadius: 4, overflow: "hidden" },
-  progressFill: { width: "50%", height: "100%", backgroundColor: colors.green, borderRadius: 4 },
+  progressFill: { width: "33.333%", height: "100%", backgroundColor: colors.green, borderRadius: 4 },
+  progressHalf: { width: "66.666%" },
   progressComplete: { width: "100%" },
   progressLabels: { flexDirection: "row", justifyContent: "space-between", marginTop: 9 },
   progressLabel: { color: colors.muted, fontSize: 9, letterSpacing: 1, fontWeight: "800" },
@@ -2952,6 +3058,17 @@ const styles = StyleSheet.create({
     shadowRadius: 14,
     elevation: 2,
   },
+  vehiclePartPill: {
+    alignSelf: "flex-start",
+    backgroundColor: colors.greenPale,
+    borderWidth: 1,
+    borderColor: "#CDE3D8",
+    borderRadius: 18,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    marginBottom: 4,
+  },
+  vehiclePartPillText: { color: colors.green, fontSize: 10, fontWeight: "800" },
   cardEyebrowRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   eyebrow: { color: colors.green, fontSize: 9, fontWeight: "900", letterSpacing: 1.1 },
   stepCount: { color: colors.muted, fontSize: 10, fontWeight: "700" },
