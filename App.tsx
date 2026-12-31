@@ -1,4 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { purchaseSubscription, restoreSubscription } from "./revenueCat";
+import type { PaidSubscriptionTier } from "./revenueCat";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -29,6 +31,78 @@ const colors = {
   orangePale: "#FFF1E9",
   muted: "#82919A",
 };
+
+type SubscriptionTier = "free" | PaidSubscriptionTier;
+type SubscriptionAccess = "free" | "entitled" | "preview";
+
+const DEV_ALWAYS_REQUIRE_LOGIN_INFO = __DEV__;
+
+const subscriptionPricing: Record<
+  SubscriptionTier,
+  { priceCents: number; cadence: "month" | "year" }
+> = {
+  free: { priceCents: 0, cadence: "month" },
+  monthly: { priceCents: 1299, cadence: "month" },
+  annual: { priceCents: 7999, cadence: "year" },
+};
+
+const monthlyAnnualPriceCents = subscriptionPricing.monthly.priceCents * 12;
+const annualSavingsCents =
+  monthlyAnnualPriceCents - subscriptionPricing.annual.priceCents;
+const annualSavingsPercent =
+  monthlyAnnualPriceCents > 0
+    ? Math.round((annualSavingsCents / monthlyAnnualPriceCents) * 100)
+    : 0;
+
+const subscriptionFeatureRows: {
+  label: string;
+  values: Record<SubscriptionTier, string>;
+}[] = [
+  {
+    label: "NHTSA VIN decoding",
+    values: { free: "✓", monthly: "✓", annual: "✓" },
+  },
+  {
+    label: "Browse parts (CAD & km)",
+    values: { free: "✓", monthly: "✓", annual: "✓" },
+  },
+  {
+    label: "Local request history",
+    values: { free: "✓", monthly: "✓", annual: "✓" },
+  },
+  {
+    label: "Call yard fallback",
+    values: { free: "✓", monthly: "✓", annual: "✓" },
+  },
+  {
+    label: "Two-way SMS inquiries (fair-use cap)",
+    values: { free: "0", monthly: "Included", annual: "Included" },
+  },
+  {
+    label: "Multi-yard quote threads",
+    values: { free: "—", monthly: "✓", annual: "✓" },
+  },
+  {
+    label: "Saved VIN watchlists",
+    values: { free: "—", monthly: "✓", annual: "✓" },
+  },
+  {
+    label: "Savings vs. monthly",
+    values: { free: "—", monthly: "—", annual: `~${annualSavingsPercent}% off` },
+  },
+  {
+    label: "Priority yard routing",
+    values: { free: "—", monthly: "—", annual: "✓" },
+  },
+  {
+    label: "Stock / price-drop alerts",
+    values: { free: "—", monthly: "—", annual: "✓" },
+  },
+];
+
+function formatCadPrice(priceCents: number) {
+  return `CA$${(priceCents / 100).toFixed(2)}`;
+}
 
 const parts = [
   "Front bumper",
@@ -201,7 +275,12 @@ type OnboardingAnswers = {
   interests: string[];
 };
 
-type SavedOnboarding = OnboardingAnswers & { completed: boolean };
+type SavedOnboarding = OnboardingAnswers & {
+  completed: boolean;
+  paywallCompleted?: boolean;
+  tier?: SubscriptionTier;
+  subscriptionAccess?: SubscriptionAccess;
+};
 
 type DecodedVehicle = {
   vin: string;
@@ -220,6 +299,14 @@ const emptyOnboardingAnswers: OnboardingAnswers = {
   referral: "",
   interests: [],
 };
+
+function isSubscriptionTier(value: unknown): value is SubscriptionTier {
+  return value === "free" || value === "monthly" || value === "annual";
+}
+
+function isSubscriptionAccess(value: unknown): value is SubscriptionAccess {
+  return value === "free" || value === "entitled" || value === "preview";
+}
 
 function isValidVinFormat(value: string) {
   return /^[A-HJ-NPR-Z0-9]{17}$/.test(value);
@@ -284,7 +371,12 @@ function isSavedOnboarding(value: unknown): value is SavedOnboarding {
     typeof record.age === "string" &&
     typeof record.referral === "string" &&
     Array.isArray(record.interests) &&
-    record.interests.every((interest) => typeof interest === "string")
+    record.interests.every((interest) => typeof interest === "string") &&
+    (record.paywallCompleted === undefined ||
+      typeof record.paywallCompleted === "boolean") &&
+    (record.tier === undefined || isSubscriptionTier(record.tier)) &&
+    (record.subscriptionAccess === undefined ||
+      isSubscriptionAccess(record.subscriptionAccess))
   );
 }
 
@@ -571,6 +663,8 @@ function YardChatScreen({
   part,
   messages,
   status,
+  smsEnabled,
+  smsWebhookConfigured,
   onClose,
   onSend,
   onRetry,
@@ -579,6 +673,8 @@ function YardChatScreen({
   part: AvailablePart;
   messages: YardChatMessage[];
   status: YardChatStatus;
+  smsEnabled: boolean;
+  smsWebhookConfigured: boolean;
   onClose: () => void;
   onSend: (message: string) => void;
   onRetry: () => void;
@@ -587,9 +683,11 @@ function YardChatScreen({
   const [draft, setDraft] = useState("");
   const statusText: Record<YardChatStatus, string> = {
     bot: "Automated demo chat",
-    connecting_sms: YARD_SMS_WEBHOOK_URL
+    connecting_sms: smsWebhookConfigured
       ? "Contacting the yard by SMS…"
-      : "Waiting for an agent reply (demo only)",
+      : smsEnabled
+        ? "No SMS webhook is configured; this thread is a demo."
+        : "This tier includes no SMS dispatches; this thread is a demo.",
     live_agent: "Live agent connected",
     no_reply: "No reply from the yard. You can retry the SMS.",
   };
@@ -643,9 +741,12 @@ function YardChatScreen({
 
           <View style={styles.chatDemoNotice}>
             <Text style={styles.chatDemoNoticeText}>
-              Yard listings and phone numbers are fictional demo data. A configured SMS webhook
-              receives your VIN, part, and messages. Without one, the acknowledgment is a demo and
-              the thread remains waiting for a reply.
+              Yard listings and phone numbers are fictional demo data.{" "}
+              {smsWebhookConfigured
+                ? "The configured webhook receives your VIN, part, and messages."
+                : smsEnabled
+                  ? "No SMS webhook is configured, so messages stay in this demo."
+                  : "This plan has no SMS dispatches; messages stay in this local demo."}
             </Text>
           </View>
 
@@ -762,13 +863,202 @@ function findMatchingAvailablePart(requestedName: string) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+function SubscriptionPaywall({
+  busyTier,
+  isRestoring,
+  message,
+  previewTier,
+  onSelectTier,
+  onContinuePreview,
+  onRestore,
+}: {
+  busyTier: SubscriptionTier | null;
+  isRestoring: boolean;
+  message: string;
+  previewTier: PaidSubscriptionTier | null;
+  onSelectTier: (tier: SubscriptionTier) => void;
+  onContinuePreview: () => void;
+  onRestore: () => void;
+}) {
+  const tiers: SubscriptionTier[] = ["free", "monthly", "annual"];
+  const busy = busyTier !== null || isRestoring;
+
+  function planButton(tier: SubscriptionTier, title: string) {
+    const selected = busyTier === tier;
+    return (
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        key={tier}
+        onPress={() => onSelectTier(tier)}
+        style={[
+          styles.paywallPlanButton,
+          tier === "free" && styles.paywallFreeButton,
+          tier !== "free" && styles.paywallPaidButton,
+          busy && !selected && styles.buttonDisabled,
+        ]}
+      >
+        {selected ? (
+          <ActivityIndicator color={tier === "free" ? colors.green : colors.white} />
+        ) : (
+          <Text
+            style={[
+              styles.paywallPlanButtonText,
+              tier === "free" && styles.paywallFreeButtonText,
+              busy && styles.buttonDisabledText,
+            ]}
+          >
+            {title}
+          </Text>
+        )}
+      </Pressable>
+    );
+  }
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+      <ScrollView
+        contentContainerStyle={styles.paywallScroll}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.paywallPage}>
+          <View style={styles.paywallHero}>
+            <View style={styles.brandRow}>
+              <View style={styles.brandMark}>
+                <Text style={styles.brandMarkText}>P</Text>
+              </View>
+              <Text style={styles.brandName}>PARTSCOUT</Text>
+              <View style={styles.heroBadge}>
+                <Text style={styles.heroBadgeText}>MEMBERSHIPS</Text>
+              </View>
+            </View>
+            <Text style={styles.paywallHeroTitle}>A better way to find your part.</Text>
+            <Text style={styles.paywallHeroText}>
+              Choose a plan before setting up your driver profile.
+            </Text>
+          </View>
+
+          <View style={styles.paywallCard}>
+            <Text style={styles.eyebrow}>COMPARE PLANS · CAD</Text>
+            <Text style={styles.paywallTitle}>Pick what works for you</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={styles.paywallMatrix}>
+                <View style={styles.paywallMatrixHeader}>
+                  <View style={styles.paywallFeatureColumn}>
+                    <Text style={styles.paywallColumnLabel}>FEATURE</Text>
+                  </View>
+                  {tiers.map((tier) => (
+                    <View key={tier} style={styles.paywallTierColumn}>
+                      <Text style={styles.paywallTierName}>
+                        {tier === "free" ? "FREE" : tier.toUpperCase()}
+                      </Text>
+                      <Text style={styles.paywallTierPrice}>
+                        {formatCadPrice(subscriptionPricing[tier].priceCents)}
+                      </Text>
+                      <Text style={styles.paywallTierCadence}>
+                        / {subscriptionPricing[tier].cadence}
+                      </Text>
+                      {tier === "annual" ? (
+                        <Text style={styles.paywallSavings}>
+                          Save {formatCadPrice(annualSavingsCents)} ({annualSavingsPercent}%)
+                        </Text>
+                      ) : null}
+                    </View>
+                  ))}
+                </View>
+
+                {subscriptionFeatureRows.map((row) => (
+                  <View key={row.label} style={styles.paywallFeatureRow}>
+                    <View style={styles.paywallFeatureColumn}>
+                      <Text style={styles.paywallFeatureLabel}>{row.label}</Text>
+                    </View>
+                    {tiers.map((tier) => (
+                      <View key={tier} style={styles.paywallTierColumn}>
+                        <Text
+                          style={[
+                            styles.paywallFeatureValue,
+                            row.values[tier] === "—" && styles.paywallFeatureUnavailable,
+                          ]}
+                        >
+                          {row.values[tier]}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+
+            <Text style={styles.paywallFeatureNote}>
+              This is a plan preview. SMS dispatch, request history, watchlists, priority routing,
+              and stock alerts require services that are not yet connected.
+            </Text>
+
+            {message ? <Text style={styles.paywallMessage}>{message}</Text> : null}
+
+            {planButton("free", "Continue with Free")}
+            <View style={styles.paywallPaidButtons}>
+              {planButton("monthly", `Choose Monthly · ${formatCadPrice(subscriptionPricing.monthly.priceCents)}`)}
+              {planButton("annual", `Choose Annual · ${formatCadPrice(subscriptionPricing.annual.priceCents)}`)}
+            </View>
+
+            {previewTier ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={busy}
+                onPress={onContinuePreview}
+                style={styles.paywallPreviewButton}
+              >
+                <Text style={styles.paywallPreviewButtonText}>
+                  Continue with {previewTier} development preview
+                </Text>
+                <Text style={styles.paywallPreviewNote}>
+                  No purchase or paid entitlement was created.
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={onRestore}
+              style={styles.paywallRestoreButton}
+            >
+              {isRestoring ? (
+                <ActivityIndicator color={colors.green} />
+              ) : (
+                <Text style={styles.paywallRestoreText}>Restore purchases</Text>
+              )}
+            </Pressable>
+          </View>
+
+          <Text style={styles.paywallRuntimeNote}>
+            {__DEV__
+              ? "Development preview: Expo Go supports RevenueCat Test Store Browser Mode. Test Store purchases do not bill. If native purchases are unavailable, use the clearly labeled preview option."
+              : "Paid plans are verified through RevenueCat and can be restored from this screen."}
+          </Text>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
 export default function App() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [storageState, setStorageState] = useState<"loading" | "ready" | "error">("loading");
   const [storageError, setStorageError] = useState("");
+  const [paywallCompleted, setPaywallCompleted] = useState(false);
+  const [subscriptionTier, setSubscriptionTier] = useState<SubscriptionTier | null>(null);
+  const [subscriptionAccess, setSubscriptionAccess] =
+    useState<SubscriptionAccess | null>(null);
   const [onboardingCompleted, setOnboardingCompleted] = useState(false);
   const [onboardingAnswers, setOnboardingAnswers] =
     useState<OnboardingAnswers>(emptyOnboardingAnswers);
+  const [busyTier, setBusyTier] = useState<SubscriptionTier | null>(null);
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [paywallMessage, setPaywallMessage] = useState("");
+  const [previewTier, setPreviewTier] = useState<PaidSubscriptionTier | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -784,13 +1074,42 @@ export default function App() {
         if (storedValue === null) {
           setOnboardingAnswers(emptyOnboardingAnswers);
           setOnboardingCompleted(false);
+          setPaywallCompleted(false);
+          setSubscriptionTier(null);
+          setSubscriptionAccess(null);
         } else {
           const parsedValue: unknown = JSON.parse(storedValue);
           if (!isSavedOnboarding(parsedValue)) {
             throw new Error("Saved onboarding data has an unexpected format.");
           }
-          setOnboardingAnswers(parsedValue);
-          setOnboardingCompleted(parsedValue.completed);
+          const storedTier = isSubscriptionTier(parsedValue.tier)
+            ? parsedValue.tier
+            : null;
+          const storedAccess = isSubscriptionAccess(parsedValue.subscriptionAccess)
+            ? parsedValue.subscriptionAccess
+            : null;
+          const hasCompletedPaywall =
+            parsedValue.paywallCompleted === true &&
+            storedTier !== null &&
+            (storedTier === "free"
+              ? storedAccess === null || storedAccess === "free"
+              : storedAccess === "entitled" ||
+                (__DEV__ && storedAccess === "preview"));
+          setOnboardingAnswers(
+            DEV_ALWAYS_REQUIRE_LOGIN_INFO ? emptyOnboardingAnswers : parsedValue,
+          );
+          setOnboardingCompleted(
+            !DEV_ALWAYS_REQUIRE_LOGIN_INFO && parsedValue.completed,
+          );
+          setPaywallCompleted(hasCompletedPaywall);
+          setSubscriptionTier(hasCompletedPaywall ? storedTier : null);
+          setSubscriptionAccess(
+            hasCompletedPaywall
+              ? storedTier === "free"
+                ? "free"
+                : storedAccess ?? "preview"
+              : null,
+          );
         }
         setStorageState("ready");
       } catch {
@@ -807,8 +1126,92 @@ export default function App() {
     };
   }, [loadAttempt]);
 
+  async function persistPaywallSelection(
+    tier: SubscriptionTier,
+    access: SubscriptionAccess,
+  ) {
+    const savedValue: SavedOnboarding = {
+      ...onboardingAnswers,
+      completed: onboardingCompleted,
+      paywallCompleted: true,
+      tier,
+      subscriptionAccess: access,
+    };
+    try {
+      await AsyncStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(savedValue));
+    } catch {
+      setPaywallMessage("We couldn't save your plan selection. Please try again.");
+      return false;
+    }
+    setSubscriptionTier(tier);
+    setSubscriptionAccess(access);
+    setPaywallCompleted(true);
+    setPaywallMessage("");
+    return true;
+  }
+
+  async function chooseTier(tier: SubscriptionTier) {
+    setPaywallMessage("");
+    setPreviewTier(null);
+    setBusyTier(tier);
+    try {
+      if (tier === "free") {
+        await persistPaywallSelection("free", "free");
+        return;
+      }
+
+      const result = await purchaseSubscription(tier);
+      if (result.status === "entitled") {
+        await persistPaywallSelection(tier, "entitled");
+      } else if (result.status === "cancelled") {
+        setPaywallMessage("Purchase canceled. You can choose a plan whenever you're ready.");
+      } else {
+        setPaywallMessage(result.message);
+        if (__DEV__) setPreviewTier(tier);
+      }
+    } catch {
+      const message = "RevenueCat couldn't complete this action in the current runtime.";
+      setPaywallMessage(message);
+      if (__DEV__ && tier !== "free") setPreviewTier(tier);
+    } finally {
+      setBusyTier(null);
+    }
+  }
+
+  async function restorePurchases() {
+    setPaywallMessage("");
+    setPreviewTier(null);
+    setIsRestoring(true);
+    try {
+      const result = await restoreSubscription();
+      if (result.status === "restored") {
+        await persistPaywallSelection(result.tier, "entitled");
+      } else if (result.status === "no_purchases") {
+        setPaywallMessage("No active PartScout subscription was found to restore.");
+      } else {
+        setPaywallMessage(result.message);
+      }
+    } catch {
+      setPaywallMessage("Purchases couldn't be restored in the current runtime.");
+    } finally {
+      setIsRestoring(false);
+    }
+  }
+
+  async function continueWithPreview() {
+    if (!previewTier) return;
+    const saved = await persistPaywallSelection(previewTier, "preview");
+    if (saved) setPreviewTier(null);
+  }
+
   async function finishOnboarding(answers: OnboardingAnswers) {
-    const savedValue: SavedOnboarding = { ...answers, completed: true };
+    const savedValue: SavedOnboarding = {
+      ...answers,
+      completed: true,
+      paywallCompleted: true,
+      tier: subscriptionTier ?? "free",
+      subscriptionAccess: subscriptionAccess ?? "free",
+    };
     await AsyncStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(savedValue));
     setOnboardingAnswers(answers);
     setOnboardingCompleted(true);
@@ -835,6 +1238,20 @@ export default function App() {
     );
   }
 
+  if (!paywallCompleted) {
+    return (
+      <SubscriptionPaywall
+        busyTier={busyTier}
+        isRestoring={isRestoring}
+        message={paywallMessage}
+        onContinuePreview={() => void continueWithPreview()}
+        onRestore={() => void restorePurchases()}
+        onSelectTier={(tier) => void chooseTier(tier)}
+        previewTier={previewTier}
+      />
+    );
+  }
+
   if (!onboardingCompleted) {
     return (
       <Onboarding
@@ -844,7 +1261,13 @@ export default function App() {
     );
   }
 
-  return <MainApp firstName={onboardingAnswers.firstName} />;
+  return (
+    <MainApp
+      firstName={onboardingAnswers.firstName}
+      subscriptionAccess={subscriptionAccess ?? "free"}
+      subscriptionTier={subscriptionTier ?? "free"}
+    />
+  );
 }
 
 function Onboarding({
@@ -1131,7 +1554,15 @@ function Onboarding({
   );
 }
 
-function MainApp({ firstName }: { firstName: string }) {
+function MainApp({
+  firstName,
+  subscriptionTier,
+  subscriptionAccess,
+}: {
+  firstName: string;
+  subscriptionTier: SubscriptionTier;
+  subscriptionAccess: SubscriptionAccess;
+}) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [vin, setVin] = useState("");
   const [decodedVehicle, setDecodedVehicle] = useState<DecodedVehicle | null>(null);
@@ -1160,6 +1591,9 @@ function MainApp({ firstName }: { firstName: string }) {
   const pendingAgentReplies = useRef<Record<string, string>>({});
   const replyTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
+  const smsEnabled =
+    subscriptionTier !== "free" && subscriptionAccess === "entitled";
+  const smsWebhookConfigured = smsEnabled && Boolean(YARD_SMS_WEBHOOK_URL);
   const vinIsValid = isValidVinFormat(vin);
   const vehicleIsComplete = vinIsValid && decodedVehicle?.vin === vin;
   const partIsComplete = part.length > 0 && (part !== "Other" || otherPart.trim().length > 0);
@@ -1230,6 +1664,7 @@ function MainApp({ firstName }: { firstName: string }) {
   }
 
   function retryYardSms(listing: AvailablePart) {
+    if (!smsWebhookConfigured) return;
     const inquiry = lastSmsInquiries.current[listing.id];
     if (!inquiry) return;
     setYardChatStatuses((current) => ({
@@ -1275,7 +1710,7 @@ function MainApp({ firstName }: { firstName: string }) {
           listing.id,
           "yard",
           FIRST_YARD_REPLY,
-          YARD_SMS_WEBHOOK_URL ? "bot-ack" : undefined,
+          smsWebhookConfigured ? "bot-ack" : undefined,
         );
         appendYardMessage(
           listing.id,
@@ -1297,14 +1732,14 @@ function MainApp({ firstName }: { firstName: string }) {
         }
       }, 1000);
       replyTimers.current.add(timer);
-      if (YARD_SMS_WEBHOOK_URL) {
+      if (smsWebhookConfigured) {
         setYardChatStatuses((current) => ({
           ...current,
           [listing.id]: "connecting_sms",
         }));
         void postYardInquiry(listing, inquiry);
       }
-    } else if (YARD_SMS_WEBHOOK_URL) {
+    } else if (smsWebhookConfigured) {
       setYardChatStatuses((current) => ({
         ...current,
         [listing.id]:
@@ -1436,6 +1871,13 @@ function MainApp({ firstName }: { firstName: string }) {
         >
           <View style={styles.page}>
             <AppHeader firstName={firstName} />
+            {subscriptionAccess === "preview" ? (
+              <View style={styles.previewAccessNote}>
+                <Text style={styles.previewAccessText}>
+                  Development preview only — no purchase or paid entitlement is active.
+                </Text>
+              </View>
+            ) : null}
 
             {step < 3 ? (
               <>
@@ -1748,6 +2190,8 @@ function MainApp({ firstName }: { firstName: string }) {
             onRetry={() => retryYardSms(activeChatPart)}
             onSend={(message) => sendYardMessage(activeChatPart, message)}
             part={activeChatPart}
+            smsEnabled={smsEnabled}
+            smsWebhookConfigured={smsWebhookConfigured}
             status={yardChatStatuses[activeChatPart.id] ?? "bot"}
           />
         ) : null}
@@ -1768,6 +2212,114 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   startupText: { color: colors.inkSoft, fontSize: 13, fontWeight: "700", marginTop: 14 },
+  paywallScroll: { flexGrow: 1, backgroundColor: colors.paper, paddingBottom: 24 },
+  paywallPage: { width: "100%", maxWidth: 560, alignSelf: "center" },
+  paywallHero: {
+    backgroundColor: colors.ink,
+    paddingHorizontal: 22,
+    paddingTop: 18,
+    paddingBottom: 24,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+  },
+  paywallHeroTitle: { color: colors.white, fontSize: 27, lineHeight: 33, fontWeight: "800" },
+  paywallHeroText: { color: "#CBD6DC", fontSize: 12, lineHeight: 18, marginTop: 8 },
+  paywallCard: {
+    backgroundColor: colors.white,
+    marginHorizontal: 14,
+    marginTop: 16,
+    borderRadius: 18,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: "#EDF0EF",
+    shadowColor: "#203A48",
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.045,
+    shadowRadius: 14,
+    elevation: 2,
+  },
+  paywallTitle: { color: colors.ink, fontSize: 18, fontWeight: "800", marginTop: 8, marginBottom: 10 },
+  paywallMatrix: { paddingBottom: 4 },
+  paywallMatrixHeader: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    minHeight: 79,
+    borderBottomWidth: 1,
+    borderColor: colors.line,
+  },
+  paywallFeatureColumn: { width: 116, justifyContent: "center", paddingRight: 7 },
+  paywallTierColumn: { width: 72, alignItems: "center", justifyContent: "center", paddingHorizontal: 2 },
+  paywallColumnLabel: { color: colors.muted, fontSize: 8, fontWeight: "900", letterSpacing: 0.6 },
+  paywallTierName: { color: colors.green, fontSize: 8, fontWeight: "900", letterSpacing: 0.5, textAlign: "center" },
+  paywallTierPrice: { color: colors.ink, fontSize: 9, fontWeight: "800", marginTop: 5, textAlign: "center" },
+  paywallTierCadence: { color: colors.inkSoft, fontSize: 7, textAlign: "center" },
+  paywallSavings: { color: colors.green, fontSize: 6, fontWeight: "800", textAlign: "center", marginTop: 3 },
+  paywallFeatureRow: {
+    flexDirection: "row",
+    minHeight: 39,
+    borderBottomWidth: 1,
+    borderColor: "#EEF1F0",
+  },
+  paywallFeatureLabel: { color: colors.inkSoft, fontSize: 9, lineHeight: 12, fontWeight: "600" },
+  paywallFeatureValue: { color: colors.green, fontSize: 9, lineHeight: 12, fontWeight: "800", textAlign: "center" },
+  paywallFeatureUnavailable: { color: colors.muted },
+  paywallFeatureNote: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 10 },
+  paywallMessage: {
+    color: "#8B4B35",
+    backgroundColor: colors.orangePale,
+    borderRadius: 10,
+    padding: 10,
+    fontSize: 10,
+    lineHeight: 15,
+    marginTop: 12,
+  },
+  paywallPlanButton: {
+    minHeight: 45,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 11,
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+  },
+  paywallFreeButton: {
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.green,
+    marginTop: 14,
+  },
+  paywallPaidButton: { backgroundColor: colors.green, flex: 1 },
+  paywallPlanButtonText: { color: colors.white, fontSize: 9, lineHeight: 13, fontWeight: "800", textAlign: "center" },
+  paywallFreeButtonText: { color: colors.green },
+  paywallPaidButtons: { flexDirection: "row", gap: 8, marginTop: 8 },
+  paywallPreviewButton: {
+    alignItems: "center",
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: "#A9CFC0",
+    backgroundColor: colors.greenPale,
+    padding: 11,
+    marginTop: 12,
+  },
+  paywallPreviewButtonText: { color: colors.green, fontSize: 10, fontWeight: "800", textAlign: "center" },
+  paywallPreviewNote: { color: colors.inkSoft, fontSize: 8, marginTop: 4, textAlign: "center" },
+  paywallRestoreButton: { alignItems: "center", paddingVertical: 13, marginTop: 4 },
+  paywallRestoreText: { color: colors.inkSoft, fontSize: 10, fontWeight: "800" },
+  paywallRuntimeNote: {
+    color: colors.inkSoft,
+    fontSize: 9,
+    lineHeight: 14,
+    marginHorizontal: 22,
+    marginTop: 12,
+    textAlign: "center",
+  },
+  previewAccessNote: {
+    backgroundColor: colors.orangePale,
+    borderRadius: 10,
+    marginHorizontal: 16,
+    marginTop: 12,
+    padding: 10,
+  },
+  previewAccessText: { color: "#78513F", fontSize: 9, lineHeight: 14, fontWeight: "700" },
   page: { width: "100%", maxWidth: 560, alignSelf: "center" },
   hero: {
     backgroundColor: colors.ink,
