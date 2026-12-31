@@ -359,11 +359,7 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
   );
 }
 
-function AvailablePartsSection({
-  onShowQuotes,
-}: {
-  onShowQuotes: (part: AvailablePart) => void;
-}) {
+function AvailablePartsSection() {
   const [search, setSearch] = useState("");
   const [selectedAvailability, setSelectedAvailability] =
     useState<(typeof availabilityOptions)[number]>("All");
@@ -461,17 +457,6 @@ function AvailablePartsSection({
                 currency: "CAD",
               })}
             </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => onShowQuotes(part)}
-              style={({ pressed }) => [
-                styles.availablePartQuoteButton,
-                pressed && styles.buttonPressed,
-              ]}
-            >
-              <Text style={styles.availablePartQuoteButtonText}>Show sample quotes</Text>
-              <Text style={styles.availablePartQuoteArrow}>›</Text>
-            </Pressable>
           </View>
         ))
       ) : (
@@ -1103,12 +1088,7 @@ function MainApp({ firstName }: { firstName: string }) {
                     {decodedVehicle ? (
                       <>
                         <VehicleDetailsCard vehicle={decodedVehicle} />
-                        <AvailablePartsSection
-                          onShowQuotes={(listing) => {
-                            setSelectedPartListing(listing);
-                            setStep(3);
-                          }}
-                        />
+                        <AvailablePartsSection />
                       </>
                     ) : null}
 
@@ -1667,17 +1647,6 @@ const styles = StyleSheet.create({
   availablePartCondition: { color: colors.inkSoft, fontSize: 9, fontWeight: "700" },
   availablePartDistance: { color: colors.muted, fontSize: 9 },
   availablePartPrice: { color: colors.ink, fontSize: 17, fontWeight: "900", marginTop: 9 },
-  availablePartQuoteButton: {
-    minHeight: 38,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 10,
-    backgroundColor: colors.greenPale,
-    marginTop: 10,
-  },
-  availablePartQuoteButtonText: { color: colors.green, fontSize: 10, fontWeight: "800" },
-  availablePartQuoteArrow: { color: colors.green, fontSize: 19, lineHeight: 21, marginLeft: 5 },
   noPartsCard: {
     backgroundColor: colors.white,
     borderRadius: 12,
