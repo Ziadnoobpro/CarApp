@@ -569,7 +569,14 @@ function SalvageYardsSection({
       </Text>
       {result?.yards.map((yard) => (
         <View key={yard.id} style={styles.nearbyYardCard}>
-          <Text style={styles.nearbyYardName}>{yard.name}</Text>
+          <View style={styles.nearbyYardTop}>
+            <Text style={styles.nearbyYardName}>{yard.name}</Text>
+            {result.source === "google_places" ? (
+              <Text style={styles.nearbyYardDistance}>
+                {yard.distanceKm.toFixed(1)} km
+              </Text>
+            ) : null}
+          </View>
           <Pressable
             accessibilityRole="button"
             onPress={() => onMessageYard(yard)}
@@ -2593,8 +2600,6 @@ const styles = StyleSheet.create({
   nearbyYardsSection: { marginTop: 2, marginBottom: 18 },
   nearbyYardsMessage: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginBottom: 9 },
   nearbyYardCard: {
-    flexDirection: "row",
-    alignItems: "center",
     backgroundColor: colors.white,
     borderRadius: 12,
     borderWidth: 1,
@@ -2602,9 +2607,12 @@ const styles = StyleSheet.create({
     padding: 12,
     marginBottom: 7,
   },
-  nearbyYardCopy: { flex: 1, paddingRight: 8 },
+  nearbyYardTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
   nearbyYardName: { color: colors.ink, fontSize: 11, fontWeight: "800" },
-  nearbyYardAddress: { color: colors.inkSoft, fontSize: 9, lineHeight: 13, marginTop: 4 },
   nearbyYardDistance: { color: colors.green, fontSize: 10, fontWeight: "900" },
   nearbyYardDisclaimer: { color: colors.muted, fontSize: 8, lineHeight: 12, marginTop: 3 },
   availablePartsHeading: {
@@ -2717,6 +2725,7 @@ const styles = StyleSheet.create({
   buttonPressed: { opacity: 0.84, transform: [{ scale: 0.99 }] },
   messageYardButton: {
     minHeight: 40,
+    alignSelf: "stretch",
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 10,
