@@ -1,0 +1,702 @@
+import { useState } from "react";
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  SafeAreaView,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+
+const colors = {
+  ink: "#172B3A",
+  inkSoft: "#536674",
+  paper: "#F4F6F5",
+  white: "#FFFFFF",
+  line: "#E3E9E7",
+  green: "#177A63",
+  greenPale: "#E7F3EE",
+  orange: "#E98154",
+  orangePale: "#FFF1E9",
+  muted: "#82919A",
+};
+
+const parts = [
+  "Front bumper",
+  "Rear bumper",
+  "Headlight",
+  "Tail light",
+  "Hood",
+  "Fender",
+  "Door",
+  "Other",
+];
+
+const demoQuotes = [
+  { yard: "Sample Yard A", price: "$185", distance: "6 mi", stock: "Example: in stock" },
+  { yard: "Sample Yard B", price: "$220", distance: "14 mi", stock: "Example: ships in 2 days" },
+  { yard: "Sample Yard C", price: "$248", distance: "22 mi", stock: "Example: in stock" },
+];
+
+function isValidVinFormat(value: string) {
+  return /^[A-HJ-NPR-Z0-9]{17}$/.test(value);
+}
+
+function Field({
+  label,
+  value,
+  onChangeText,
+  placeholder,
+  helper,
+  maxLength,
+  keyboardType,
+  autoCapitalize = "words",
+}: {
+  label: string;
+  value: string;
+  onChangeText: (value: string) => void;
+  placeholder: string;
+  helper?: string;
+  maxLength?: number;
+  keyboardType?: "default" | "numeric";
+  autoCapitalize?: "none" | "sentences" | "words" | "characters";
+}) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        autoCapitalize={autoCapitalize}
+        autoCorrect={false}
+        keyboardType={keyboardType ?? "default"}
+        maxLength={maxLength}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={colors.muted}
+        style={styles.input}
+        value={value}
+      />
+      {helper ? <Text style={styles.fieldHelper}>{helper}</Text> : null}
+    </View>
+  );
+}
+
+function PrimaryButton({
+  title,
+  onPress,
+  disabled = false,
+}: {
+  title: string;
+  onPress: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.primaryButton,
+        disabled && styles.buttonDisabled,
+        pressed && !disabled && styles.buttonPressed,
+      ]}
+    >
+      <Text style={[styles.primaryButtonText, disabled && styles.buttonDisabledText]}>
+        {title}
+      </Text>
+      <Text style={[styles.primaryArrow, disabled && styles.buttonDisabledText]}>›</Text>
+    </Pressable>
+  );
+}
+
+function AppHeader() {
+  return (
+    <View style={styles.hero}>
+      <View style={styles.brandRow}>
+        <View style={styles.brandMark}>
+          <Text style={styles.brandMarkText}>P</Text>
+        </View>
+        <Text style={styles.brandName}>PARTSCOUT</Text>
+        <View style={styles.heroBadge}>
+          <Text style={styles.heroBadgeText}>DRIVER REQUEST</Text>
+        </View>
+      </View>
+      <Text style={styles.heroTitle}>Find the part.{`\n`}Skip the phone calls.</Text>
+      <Text style={styles.heroSubtitle}>
+        Tell us what was damaged and compare nearby OEM part options.
+      </Text>
+      <View style={styles.heroFoot}>
+        <View style={styles.heroFootDot} />
+        <Text style={styles.heroFootText}>A simple place to start after a crash</Text>
+      </View>
+    </View>
+  );
+}
+
+function Progress({ step }: { step: 1 | 2 }) {
+  return (
+    <View style={styles.progressWrap}>
+      <View style={styles.progressTrack}>
+        <View style={[styles.progressFill, step === 2 && styles.progressComplete]} />
+      </View>
+      <View style={styles.progressLabels}>
+        <Text style={[styles.progressLabel, step === 1 && styles.progressLabelActive]}>
+          1  YOUR CAR
+        </Text>
+        <Text style={[styles.progressLabel, step === 2 && styles.progressLabelActive]}>
+          2  PART NEEDED
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function InfoNote({ children }: { children: string }) {
+  return (
+    <View style={styles.infoNote}>
+      <View style={styles.infoIcon}>
+        <Text style={styles.infoIconText}>i</Text>
+      </View>
+      <Text style={styles.infoText}>{children}</Text>
+    </View>
+  );
+}
+
+export default function App() {
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [vin, setVin] = useState("");
+  const [year, setYear] = useState("");
+  const [make, setMake] = useState("");
+  const [model, setModel] = useState("");
+  const [part, setPart] = useState("");
+  const [otherPart, setOtherPart] = useState("");
+  const [details, setDetails] = useState("");
+
+  const vinIsValid = isValidVinFormat(vin);
+  const vehicleIsComplete =
+    vinIsValid && /^\d{4}$/.test(year.trim()) && make.trim().length > 0 && model.trim().length > 0;
+  const partIsComplete = part.length > 0 && (part !== "Other" || otherPart.trim().length > 0);
+  const requestedPart = part === "Other" ? otherPart.trim() : part;
+
+  function resetRequest() {
+    setStep(1);
+    setVin("");
+    setYear("");
+    setMake("");
+    setModel("");
+    setPart("");
+    setOtherPart("");
+    setDetails("");
+  }
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={styles.flex}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.page}>
+            <AppHeader />
+
+            {step < 3 ? (
+              <>
+                <Progress step={step} />
+                {step === 1 ? (
+                  <View style={styles.card}>
+                    <View style={styles.cardEyebrowRow}>
+                      <Text style={styles.eyebrow}>START WITH YOUR VEHICLE</Text>
+                      <Text style={styles.stepCount}>01 / 02</Text>
+                    </View>
+                    <Text style={styles.cardTitle}>Let’s make sure we have the right car.</Text>
+                    <Text style={styles.cardIntro}>
+                      Enter your VIN, then confirm the vehicle details. We’ll only use them for
+                      this sample request.
+                    </Text>
+
+                    <Field
+                      autoCapitalize="characters"
+                      helper={
+                        vin.length === 0
+                          ? "17 characters. Find it on your dashboard or insurance card."
+                          : vinIsValid
+                            ? "17 characters entered. This is a format check only."
+                            : "Enter 17 letters and numbers. I, O and Q are not used in VINs."
+                      }
+                      label="Vehicle identification number (VIN)"
+                      maxLength={17}
+                      onChangeText={(value) =>
+                        setVin(value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase())
+                      }
+                      placeholder="e.g. 1HGCM82633A123456"
+                      value={vin}
+                    />
+                    <View style={styles.vinMeterRow}>
+                      <View style={styles.vinMeter}>
+                        <View
+                          style={[
+                            styles.vinMeterFill,
+                            { width: `${Math.min((vin.length / 17) * 100, 100)}%` },
+                            vinIsValid && styles.vinMeterValid,
+                          ]}
+                        />
+                      </View>
+                      <Text style={styles.vinCount}>{vin.length}/17</Text>
+                    </View>
+
+                    <View style={styles.fieldGroup}>
+                      <Text style={styles.sectionLabel}>Confirm your vehicle</Text>
+                      <Text style={styles.sectionHint}>
+                        VIN decoding isn’t connected yet. Enter the details shown on your car
+                        documents.
+                      </Text>
+                      <View style={styles.yearField}>
+                        <Field
+                          keyboardType="numeric"
+                          label="Year"
+                          maxLength={4}
+                          onChangeText={setYear}
+                          placeholder="2020"
+                          value={year}
+                        />
+                      </View>
+                      <View style={styles.twoColumns}>
+                        <View style={styles.column}>
+                          <Field
+                            label="Make"
+                            onChangeText={setMake}
+                            placeholder="Honda"
+                            value={make}
+                          />
+                        </View>
+                        <View style={styles.column}>
+                          <Field
+                            label="Model"
+                            onChangeText={setModel}
+                            placeholder="Civic"
+                            value={model}
+                          />
+                        </View>
+                      </View>
+                    </View>
+
+                    <PrimaryButton
+                      disabled={!vehicleIsComplete}
+                      onPress={() => setStep(2)}
+                      title="Confirm car and continue"
+                    />
+                    <Text style={styles.cardFootnote}>
+                      We check the VIN format, not vehicle history or ownership.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={styles.card}>
+                    <View style={styles.cardEyebrowRow}>
+                      <Text style={styles.eyebrow}>TELL US WHAT YOU NEED</Text>
+                      <Text style={styles.stepCount}>02 / 02</Text>
+                    </View>
+                    <Text style={styles.cardTitle}>What part was damaged?</Text>
+                    <Text style={styles.cardIntro}>
+                      Choose the closest match. Every request is for an OEM replacement part.
+                    </Text>
+
+                    <Text style={styles.sectionLabel}>Part needed</Text>
+                    <View style={styles.partGrid}>
+                      {parts.map((item) => {
+                        const selected = part === item;
+                        return (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityState={{ selected }}
+                            key={item}
+                            onPress={() => setPart(item)}
+                            style={[styles.partOption, selected && styles.partOptionSelected]}
+                          >
+                            <View
+                              style={[
+                                styles.partDot,
+                                selected && styles.partDotSelected,
+                              ]}
+                            >
+                              {selected ? <View style={styles.partDotInner} /> : null}
+                            </View>
+                            <Text
+                              style={[
+                                styles.partOptionText,
+                                selected && styles.partOptionTextSelected,
+                              ]}
+                            >
+                              {item}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    {part === "Other" ? (
+                      <Field
+                        label="Which part do you need?"
+                        onChangeText={setOtherPart}
+                        placeholder="e.g. side mirror"
+                        value={otherPart}
+                      />
+                    ) : null}
+
+                    <View style={styles.field}>
+                      <Text style={styles.fieldLabel}>Anything else the yard should know?</Text>
+                      <TextInput
+                        accessibilityLabel="Additional damage details"
+                        multiline
+                        onChangeText={setDetails}
+                        placeholder="For example: passenger side, silver, damage near the wheel"
+                        placeholderTextColor={colors.muted}
+                        style={[styles.input, styles.textArea]}
+                        textAlignVertical="top"
+                        value={details}
+                      />
+                      <Text style={styles.fieldHelper}>Optional — add color, side, or damage notes.</Text>
+                    </View>
+
+                    <View style={styles.radiusCard}>
+                      <View style={styles.radiusIcon}>
+                        <Text style={styles.radiusIconText}>25</Text>
+                      </View>
+                      <View style={styles.radiusCopy}>
+                        <Text style={styles.radiusTitle}>Search within 25 miles</Text>
+                        <Text style={styles.radiusSubtitle}>Your chosen local search area</Text>
+                      </View>
+                      <Text style={styles.radiusLock}>SET</Text>
+                    </View>
+
+                    <InfoNote>
+                      Demo only: no yards will be contacted. You’ll see sample quotes so you can
+                      preview how comparing offers could work.
+                    </InfoNote>
+
+                    <PrimaryButton
+                      disabled={!partIsComplete}
+                      onPress={() => setStep(3)}
+                      title="Show sample quotes"
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setStep(1)}
+                      style={styles.backButton}
+                    >
+                      <Text style={styles.backButtonText}>‹  Back to vehicle details</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </>
+            ) : (
+              <View style={styles.results}>
+                <View style={styles.resultHeader}>
+                  <View style={styles.successMark}>
+                    <Text style={styles.successCheck}>✓</Text>
+                  </View>
+                  <Text style={styles.resultEyebrow}>DEMO REQUEST COMPLETE</Text>
+                  <Text style={styles.resultTitle}>Here’s how offers could compare.</Text>
+                  <Text style={styles.resultSubtitle}>
+                    These are example quotes only. No real salvage yards were contacted.
+                  </Text>
+                </View>
+
+                <View style={styles.summaryCard}>
+                  <View style={styles.summaryTop}>
+                    <Text style={styles.eyebrow}>YOUR SAMPLE REQUEST</Text>
+                    <Text style={styles.summaryRadius}>WITHIN 25 MI</Text>
+                  </View>
+                  <Text style={styles.summaryVehicle}>
+                    {year} {make.trim()} {model.trim()}
+                  </Text>
+                  <Text style={styles.summaryVin}>VIN {vin}</Text>
+                  <View style={styles.summaryDivider} />
+                  <Text style={styles.summaryPart}>{requestedPart} · OEM replacement</Text>
+                  {details.trim().length > 0 ? (
+                    <Text style={styles.summaryDetails}>{details.trim()}</Text>
+                  ) : null}
+                </View>
+
+                <View style={styles.quoteHeadingRow}>
+                  <View>
+                    <Text style={styles.quoteHeading}>Sample yard quotes</Text>
+                    <Text style={styles.quoteSubheading}>Illustrative prices, not live offers</Text>
+                  </View>
+                  <View style={styles.demoTag}>
+                    <Text style={styles.demoTagText}>DEMO</Text>
+                  </View>
+                </View>
+
+                {demoQuotes.map((quote, index) => (
+                  <View key={quote.yard} style={styles.quoteCard}>
+                    <View style={styles.quoteTop}>
+                      <View style={styles.quoteYardRow}>
+                        <View style={styles.yardMark}>
+                          <Text style={styles.yardMarkText}>Y</Text>
+                        </View>
+                        <View>
+                          <Text style={styles.quoteYard}>{quote.yard}</Text>
+                          <Text style={styles.quoteDistance}>{quote.distance} away · sample distance</Text>
+                        </View>
+                      </View>
+                      {index === 0 ? (
+                        <View style={styles.bestPriceTag}>
+                          <Text style={styles.bestPriceText}>LOWEST</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <View style={styles.quoteBottom}>
+                      <Text style={styles.quotePrice}>{quote.price}</Text>
+                      <View style={styles.quoteMeta}>
+                        <Text style={styles.quoteCondition}>Used OEM</Text>
+                        <Text style={styles.quoteStock}>{quote.stock}</Text>
+                      </View>
+                    </View>
+                  </View>
+                ))}
+
+                <InfoNote>
+                  Sample content is for preview only. Live VIN decoding, yard messaging, inventory,
+                  pricing, and availability are not connected.
+                </InfoNote>
+                <PrimaryButton onPress={resetRequest} title="Start another request" />
+              </View>
+            )}
+
+            <Text style={styles.footer}>PARTSCOUT  ·  A clearer path to the part you need</Text>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  safeArea: { flex: 1, backgroundColor: colors.ink },
+  scrollContent: { flexGrow: 1, backgroundColor: colors.paper, paddingBottom: 24 },
+  page: { width: "100%", maxWidth: 560, alignSelf: "center" },
+  hero: {
+    backgroundColor: colors.ink,
+    paddingHorizontal: 24,
+    paddingTop: 18,
+    paddingBottom: 25,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+  },
+  brandRow: { flexDirection: "row", alignItems: "center", marginBottom: 25 },
+  brandMark: {
+    height: 30,
+    width: 30,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.orange,
+    marginRight: 9,
+  },
+  brandMarkText: { color: colors.white, fontSize: 17, fontWeight: "900" },
+  brandName: { color: colors.white, fontSize: 13, fontWeight: "900", letterSpacing: 1.7 },
+  heroBadge: {
+    marginLeft: "auto",
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 20,
+    backgroundColor: "#263C4B",
+  },
+  heroBadgeText: { color: "#C4D2D9", fontSize: 8, fontWeight: "800", letterSpacing: 0.9 },
+  heroTitle: { color: colors.white, fontSize: 31, lineHeight: 36, fontWeight: "800", letterSpacing: -0.7 },
+  heroSubtitle: { color: "#CBD6DC", fontSize: 14, lineHeight: 21, marginTop: 10, maxWidth: 330 },
+  heroFoot: { flexDirection: "row", alignItems: "center", marginTop: 19 },
+  heroFootDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: "#76C1A5", marginRight: 8 },
+  heroFootText: { color: "#B7C9D0", fontSize: 11, fontWeight: "600" },
+  progressWrap: { paddingHorizontal: 24, paddingTop: 20, paddingBottom: 15 },
+  progressTrack: { height: 4, backgroundColor: "#DDE5E2", borderRadius: 4, overflow: "hidden" },
+  progressFill: { width: "50%", height: "100%", backgroundColor: colors.green, borderRadius: 4 },
+  progressComplete: { width: "100%" },
+  progressLabels: { flexDirection: "row", justifyContent: "space-between", marginTop: 9 },
+  progressLabel: { color: colors.muted, fontSize: 9, letterSpacing: 1, fontWeight: "800" },
+  progressLabelActive: { color: colors.green },
+  card: {
+    backgroundColor: colors.white,
+    marginHorizontal: 16,
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: "#EDF0EF",
+    shadowColor: "#203A48",
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.045,
+    shadowRadius: 14,
+    elevation: 2,
+  },
+  cardEyebrowRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  eyebrow: { color: colors.green, fontSize: 9, fontWeight: "900", letterSpacing: 1.1 },
+  stepCount: { color: colors.muted, fontSize: 10, fontWeight: "700" },
+  cardTitle: { color: colors.ink, fontSize: 22, lineHeight: 28, fontWeight: "800", marginTop: 12 },
+  cardIntro: { color: colors.inkSoft, fontSize: 13, lineHeight: 20, marginTop: 7, marginBottom: 20 },
+  field: { marginBottom: 16 },
+  fieldLabel: { color: colors.ink, fontSize: 12, fontWeight: "800", marginBottom: 7 },
+  input: {
+    minHeight: 49,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 11,
+    paddingHorizontal: 13,
+    color: colors.ink,
+    fontSize: 14,
+    backgroundColor: "#FBFCFB",
+  },
+  fieldHelper: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginTop: 6 },
+  vinMeterRow: { flexDirection: "row", alignItems: "center", marginTop: -6, marginBottom: 21 },
+  vinMeter: { height: 4, flex: 1, backgroundColor: "#E8ECEB", borderRadius: 4, overflow: "hidden" },
+  vinMeterFill: { height: "100%", backgroundColor: colors.orange, borderRadius: 4 },
+  vinMeterValid: { backgroundColor: colors.green },
+  vinCount: { width: 34, textAlign: "right", fontSize: 9, color: colors.muted, fontWeight: "800" },
+  fieldGroup: { borderTopWidth: 1, borderColor: "#EEF1F0", paddingTop: 17, marginBottom: 2 },
+  sectionLabel: { color: colors.ink, fontSize: 13, fontWeight: "800", marginBottom: 5 },
+  sectionHint: { color: colors.inkSoft, fontSize: 11, lineHeight: 16, marginBottom: 14 },
+  yearField: { width: "36%" },
+  twoColumns: { flexDirection: "row", gap: 12 },
+  column: { flex: 1 },
+  primaryButton: {
+    minHeight: 52,
+    borderRadius: 12,
+    backgroundColor: colors.green,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 16,
+    marginTop: 3,
+  },
+  primaryButtonText: { color: colors.white, fontSize: 13, fontWeight: "800" },
+  primaryArrow: { color: colors.white, fontSize: 25, lineHeight: 26, fontWeight: "400", marginLeft: 8 },
+  buttonDisabled: { backgroundColor: "#E2E8E5" },
+  buttonDisabledText: { color: "#9AA8A1" },
+  buttonPressed: { opacity: 0.84, transform: [{ scale: 0.99 }] },
+  cardFootnote: { color: colors.muted, fontSize: 9, lineHeight: 14, textAlign: "center", marginTop: 12 },
+  partGrid: { flexDirection: "row", flexWrap: "wrap", gap: 9, marginTop: 9, marginBottom: 17 },
+  partOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    width: "47%",
+    minHeight: 43,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: "#FBFCFB",
+  },
+  partOptionSelected: { borderColor: colors.green, backgroundColor: colors.greenPale },
+  partDot: {
+    height: 15,
+    width: 15,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: "#B7C4BF",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 7,
+  },
+  partDotSelected: { borderColor: colors.green },
+  partDotInner: { height: 7, width: 7, borderRadius: 4, backgroundColor: colors.green },
+  partOptionText: { color: colors.inkSoft, fontSize: 10, fontWeight: "700", flexShrink: 1 },
+  partOptionTextSelected: { color: colors.green, fontWeight: "800" },
+  textArea: { minHeight: 86, paddingTop: 12, paddingBottom: 12 },
+  radiusCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: "#E1EBE6",
+    backgroundColor: "#F5FAF7",
+    padding: 12,
+    marginTop: 1,
+    marginBottom: 14,
+  },
+  radiusIcon: {
+    width: 37,
+    height: 37,
+    borderRadius: 12,
+    backgroundColor: colors.greenPale,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  radiusIconText: { color: colors.green, fontSize: 11, fontWeight: "900" },
+  radiusCopy: { marginLeft: 10, flex: 1 },
+  radiusTitle: { color: colors.ink, fontSize: 12, fontWeight: "800" },
+  radiusSubtitle: { color: colors.inkSoft, fontSize: 10, marginTop: 3 },
+  radiusLock: { color: colors.green, fontSize: 9, fontWeight: "900", letterSpacing: 0.8 },
+  infoNote: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    backgroundColor: colors.orangePale,
+    borderRadius: 11,
+    padding: 11,
+    marginBottom: 14,
+  },
+  infoIcon: {
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    backgroundColor: colors.orange,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 8,
+    marginTop: 1,
+  },
+  infoIconText: { color: colors.white, fontSize: 10, fontWeight: "900" },
+  infoText: { color: "#78513F", fontSize: 10, lineHeight: 15, flex: 1 },
+  backButton: { alignItems: "center", paddingVertical: 14 },
+  backButtonText: { color: colors.inkSoft, fontSize: 11, fontWeight: "700" },
+  results: { paddingHorizontal: 16, paddingTop: 23 },
+  resultHeader: { alignItems: "center", paddingHorizontal: 12, marginBottom: 19 },
+  successMark: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.greenPale,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 12,
+  },
+  successCheck: { color: colors.green, fontSize: 23, fontWeight: "700" },
+  resultEyebrow: { color: colors.green, fontSize: 9, fontWeight: "900", letterSpacing: 1.2 },
+  resultTitle: { color: colors.ink, fontSize: 23, lineHeight: 29, fontWeight: "800", textAlign: "center", marginTop: 8 },
+  resultSubtitle: { color: colors.inkSoft, fontSize: 12, lineHeight: 18, textAlign: "center", marginTop: 6 },
+  summaryCard: { backgroundColor: colors.white, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 16, marginBottom: 22 },
+  summaryTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  summaryRadius: { color: colors.green, fontSize: 8, fontWeight: "900", letterSpacing: 0.5 },
+  summaryVehicle: { color: colors.ink, fontSize: 16, fontWeight: "800", marginTop: 13 },
+  summaryVin: { color: colors.inkSoft, fontSize: 10, letterSpacing: 0.6, marginTop: 4 },
+  summaryDivider: { height: 1, backgroundColor: colors.line, marginVertical: 12 },
+  summaryPart: { color: colors.ink, fontSize: 12, fontWeight: "800" },
+  summaryDetails: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginTop: 5 },
+  quoteHeadingRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 11 },
+  quoteHeading: { color: colors.ink, fontSize: 16, fontWeight: "800" },
+  quoteSubheading: { color: colors.inkSoft, fontSize: 10, marginTop: 3 },
+  demoTag: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 10, backgroundColor: colors.orangePale },
+  demoTagText: { color: "#AD5B36", fontSize: 8, fontWeight: "900", letterSpacing: 0.8 },
+  quoteCard: { backgroundColor: colors.white, borderRadius: 14, borderWidth: 1, borderColor: colors.line, padding: 14, marginBottom: 9 },
+  quoteTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  quoteYardRow: { flexDirection: "row", alignItems: "center", flexShrink: 1 },
+  yardMark: { width: 34, height: 34, borderRadius: 11, backgroundColor: "#EAF0EE", alignItems: "center", justifyContent: "center", marginRight: 9 },
+  yardMarkText: { color: colors.green, fontSize: 13, fontWeight: "900" },
+  quoteYard: { color: colors.ink, fontSize: 12, fontWeight: "800" },
+  quoteDistance: { color: colors.inkSoft, fontSize: 9, marginTop: 3 },
+  bestPriceTag: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 8, backgroundColor: colors.greenPale },
+  bestPriceText: { color: colors.green, fontSize: 7, fontWeight: "900", letterSpacing: 0.5 },
+  quoteBottom: { borderTopWidth: 1, borderColor: "#EEF1F0", marginTop: 12, paddingTop: 10, flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  quotePrice: { color: colors.ink, fontSize: 22, fontWeight: "900", letterSpacing: -0.5 },
+  quoteMeta: { alignItems: "flex-end" },
+  quoteCondition: { color: colors.ink, fontSize: 9, fontWeight: "800" },
+  quoteStock: { color: colors.inkSoft, fontSize: 8, marginTop: 3 },
+  footer: { color: "#9AA8A4", fontSize: 8, letterSpacing: 0.6, textAlign: "center", marginTop: 20, paddingHorizontal: 18 },
+});
