@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -63,6 +63,16 @@ type OnboardingAnswers = {
 
 type SavedOnboarding = OnboardingAnswers & { completed: boolean };
 
+type DecodedVehicle = {
+  vin: string;
+  year: string;
+  make: string;
+  model: string;
+  trim: string;
+  engine: string;
+  bodyClass: string;
+};
+
 const emptyOnboardingAnswers: OnboardingAnswers = {
   firstName: "",
   lastName: "",
@@ -73,6 +83,55 @@ const emptyOnboardingAnswers: OnboardingAnswers = {
 
 function isValidVinFormat(value: string) {
   return /^[A-HJ-NPR-Z0-9]{17}$/.test(value);
+}
+
+function readVehicleValue(value: unknown) {
+  if (typeof value !== "string" && typeof value !== "number") return "";
+  const normalized = String(value).trim();
+  return normalized === "0" || normalized.toLowerCase() === "not applicable"
+    ? ""
+    : normalized;
+}
+
+function decodeVehicleResult(vin: string, result: Record<string, unknown>): DecodedVehicle {
+  const errorCode =
+    (typeof result.ErrorCode === "string" || typeof result.ErrorCode === "number"
+      ? String(result.ErrorCode).trim()
+      : ""
+    ).split(/[ -]/, 1)[0];
+  if (errorCode !== "0") {
+    throw new Error("The VIN lookup could not decode this vehicle.");
+  }
+
+  const year = readVehicleValue(result.ModelYear);
+  const make = readVehicleValue(result.Make);
+  const model = readVehicleValue(result.Model);
+  const bodyClass = readVehicleValue(result.BodyClass);
+
+  if (!year || !make || !model || !bodyClass) {
+    throw new Error("We couldn't find enough vehicle details for that VIN.");
+  }
+
+  const engine = [
+    readVehicleValue(result.EngineModel),
+    readVehicleValue(result.DisplacementL) &&
+      `${readVehicleValue(result.DisplacementL)} L`,
+    readVehicleValue(result.EngineCylinders) &&
+      `${readVehicleValue(result.EngineCylinders)} cylinders`,
+    readVehicleValue(result.FuelTypePrimary),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return {
+    vin,
+    year,
+    make,
+    model,
+    trim: readVehicleValue(result.Trim),
+    engine,
+    bodyClass,
+  };
 }
 
 function isSavedOnboarding(value: unknown): value is SavedOnboarding {
@@ -207,6 +266,40 @@ function InfoNote({ children }: { children: string }) {
         <Text style={styles.infoIconText}>i</Text>
       </View>
       <Text style={styles.infoText}>{children}</Text>
+    </View>
+  );
+}
+
+function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
+  const details = [
+    { label: "Year", value: vehicle.year },
+    { label: "Make", value: vehicle.make },
+    { label: "Model", value: vehicle.model },
+    { label: "Trim", value: vehicle.trim || "Not listed" },
+    { label: "Engine", value: vehicle.engine || "Not listed" },
+    { label: "Body class", value: vehicle.bodyClass },
+  ];
+
+  return (
+    <View style={styles.vehicleDetailsCard}>
+      <View style={styles.vehicleDetailsHeader}>
+        <View style={styles.vehicleDetailsIcon}>
+          <Text style={styles.vehicleDetailsIconText}>✓</Text>
+        </View>
+        <View style={styles.vehicleDetailsHeading}>
+          <Text style={styles.eyebrow}>VEHICLE DETAILS FROM VIN</Text>
+          <Text style={styles.vehicleDetailsVin}>{vehicle.vin}</Text>
+        </View>
+      </View>
+      {details.map((detail) => (
+        <View key={detail.label} style={styles.vehicleDetailRow}>
+          <Text style={styles.vehicleDetailLabel}>{detail.label}</Text>
+          <Text style={styles.vehicleDetailValue}>{detail.value}</Text>
+        </View>
+      ))}
+      <Text style={styles.vehicleDetailsNote}>
+        Decoded using NHTSA vPIC. Please review the details before continuing.
+      </Text>
     </View>
   );
 }
@@ -583,22 +676,131 @@ function Onboarding({
 function MainApp({ firstName }: { firstName: string }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [vin, setVin] = useState("");
+  const [decodedVehicle, setDecodedVehicle] = useState<DecodedVehicle | null>(null);
+  const [isDecodingVin, setIsDecodingVin] = useState(false);
+  const [vinDecodeError, setVinDecodeError] = useState("");
   const [year, setYear] = useState("");
   const [make, setMake] = useState("");
   const [model, setModel] = useState("");
   const [part, setPart] = useState("");
   const [otherPart, setOtherPart] = useState("");
   const [details, setDetails] = useState("");
+  const vinRef = useRef(vin);
+  const decodeRequestId = useRef(0);
+  const decodeController = useRef<AbortController | null>(null);
 
   const vinIsValid = isValidVinFormat(vin);
-  const vehicleIsComplete =
-    vinIsValid && /^\d{4}$/.test(year.trim()) && make.trim().length > 0 && model.trim().length > 0;
+  const vehicleIsComplete = vinIsValid && decodedVehicle?.vin === vin;
   const partIsComplete = part.length > 0 && (part !== "Other" || otherPart.trim().length > 0);
   const requestedPart = part === "Other" ? otherPart.trim() : part;
 
+  useEffect(
+    () => () => {
+      decodeRequestId.current += 1;
+      decodeController.current?.abort();
+    },
+    [],
+  );
+
+  function handleVinChange(value: string) {
+    const nextVin = value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+    vinRef.current = nextVin;
+    decodeRequestId.current += 1;
+    decodeController.current?.abort();
+    decodeController.current = null;
+    setVin(nextVin);
+    setDecodedVehicle(null);
+    setIsDecodingVin(false);
+    setVinDecodeError("");
+    setYear("");
+    setMake("");
+    setModel("");
+  }
+
+  async function decodeVin() {
+    const requestVin = vin.trim().toUpperCase();
+    if (!isValidVinFormat(requestVin)) {
+      setDecodedVehicle(null);
+      setVinDecodeError(
+        "Please enter a valid 17-character VIN. VINs do not use the letters I, O, or Q.",
+      );
+      return;
+    }
+
+    const requestId = ++decodeRequestId.current;
+    const controller = new AbortController();
+    decodeController.current = controller;
+    setDecodedVehicle(null);
+    setVinDecodeError("");
+    setIsDecodingVin(true);
+
+    try {
+      const response = await fetch(
+        `https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/${encodeURIComponent(requestVin)}?format=json`,
+        { signal: controller.signal },
+      );
+      if (!response.ok) {
+        throw new Error("The vehicle lookup service is unavailable right now.");
+      }
+
+      const payload: unknown = await response.json();
+      if (
+        !payload ||
+        typeof payload !== "object" ||
+        !("Results" in payload) ||
+        !Array.isArray(payload.Results)
+      ) {
+        throw new Error("The vehicle lookup returned an unexpected response.");
+      }
+      const firstResult: unknown = payload.Results[0];
+      if (!firstResult || typeof firstResult !== "object") {
+        throw new Error("The vehicle lookup did not return vehicle details.");
+      }
+
+      const vehicle = decodeVehicleResult(
+        requestVin,
+        firstResult as Record<string, unknown>,
+      );
+      if (decodeRequestId.current !== requestId || vinRef.current !== requestVin) return;
+
+      setDecodedVehicle(vehicle);
+      setYear(vehicle.year);
+      setMake(vehicle.make);
+      setModel(vehicle.model);
+    } catch (error) {
+      if (decodeRequestId.current !== requestId || vinRef.current !== requestVin) return;
+      if (error instanceof Error && error.name === "AbortError") return;
+      if (error instanceof SyntaxError) {
+        setVinDecodeError("The vehicle lookup returned unreadable data. Please try again.");
+      } else if (
+        error instanceof Error &&
+        error.message === "The vehicle lookup service is unavailable right now."
+      ) {
+        setVinDecodeError(error.message);
+      } else if (
+        error instanceof Error &&
+        (error.message === "The VIN lookup could not decode this vehicle." ||
+          error.message === "We couldn't find enough vehicle details for that VIN." ||
+          error.message === "The vehicle lookup returned an unexpected response." ||
+          error.message === "The vehicle lookup did not return vehicle details.")
+      ) {
+        setVinDecodeError(error.message);
+      } else {
+        setVinDecodeError(
+          "We couldn't reach the vehicle lookup service. Check your connection and try again.",
+        );
+      }
+    } finally {
+      if (decodeRequestId.current === requestId) {
+        decodeController.current = null;
+        setIsDecodingVin(false);
+      }
+    }
+  }
+
   function resetRequest() {
     setStep(1);
-    setVin("");
+    handleVinChange("");
     setYear("");
     setMake("");
     setModel("");
@@ -641,15 +843,13 @@ function MainApp({ firstName }: { firstName: string }) {
                       helper={
                         vin.length === 0
                           ? "17 characters. Find it on your dashboard or insurance card."
-                          : vinIsValid
-                            ? "17 characters entered. This is a format check only."
-                            : "Enter 17 letters and numbers. I, O and Q are not used in VINs."
+                          : vin.length === 17 && !vinIsValid
+                            ? "That VIN format isn't valid. Check the 17 characters; VINs don't use I, O, or Q."
+                            : `${17 - vin.length} more characters needed.`
                       }
                       label="Vehicle identification number (VIN)"
                       maxLength={17}
-                      onChangeText={(value) =>
-                        setVin(value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase())
-                      }
+                      onChangeText={handleVinChange}
                       placeholder="e.g. 1HGCM82633A123456"
                       value={vin}
                     />
@@ -666,41 +866,37 @@ function MainApp({ firstName }: { firstName: string }) {
                       <Text style={styles.vinCount}>{vin.length}/17</Text>
                     </View>
 
-                    <View style={styles.fieldGroup}>
-                      <Text style={styles.sectionLabel}>Confirm your vehicle</Text>
-                      <Text style={styles.sectionHint}>
-                        VIN decoding isn’t connected yet. Enter the details shown on your car
-                        documents.
-                      </Text>
-                      <View style={styles.yearField}>
-                        <Field
-                          keyboardType="numeric"
-                          label="Year"
-                          maxLength={4}
-                          onChangeText={setYear}
-                          placeholder="2020"
-                          value={year}
-                        />
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={vin.length !== 17 || isDecodingVin}
+                      onPress={() => void decodeVin()}
+                      style={({ pressed }) => [
+                        styles.primaryButton,
+                        (vin.length !== 17 || isDecodingVin) && styles.buttonDisabled,
+                        pressed && vin.length === 17 && !isDecodingVin && styles.buttonPressed,
+                      ]}
+                    >
+                      {isDecodingVin ? (
+                        <ActivityIndicator color={colors.white} size="small" />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.primaryButtonText,
+                            vin.length !== 17 && styles.buttonDisabledText,
+                          ]}
+                        >
+                          Look up this VIN
+                        </Text>
+                      )}
+                    </Pressable>
+
+                    {vinDecodeError ? (
+                      <View style={styles.vinErrorBox}>
+                        <Text style={styles.vinErrorText}>{vinDecodeError}</Text>
                       </View>
-                      <View style={styles.twoColumns}>
-                        <View style={styles.column}>
-                          <Field
-                            label="Make"
-                            onChangeText={setMake}
-                            placeholder="Honda"
-                            value={make}
-                          />
-                        </View>
-                        <View style={styles.column}>
-                          <Field
-                            label="Model"
-                            onChangeText={setModel}
-                            placeholder="Civic"
-                            value={model}
-                          />
-                        </View>
-                      </View>
-                    </View>
+                    ) : null}
+
+                    {decodedVehicle ? <VehicleDetailsCard vehicle={decodedVehicle} /> : null}
 
                     <PrimaryButton
                       disabled={!vehicleIsComplete}
@@ -708,7 +904,7 @@ function MainApp({ firstName }: { firstName: string }) {
                       title="Confirm car and continue"
                     />
                     <Text style={styles.cardFootnote}>
-                      We check the VIN format, not vehicle history or ownership.
+                      Vehicle details come from NHTSA. This does not check vehicle history or ownership.
                     </Text>
                   </View>
                 ) : (
@@ -1093,6 +1289,59 @@ const styles = StyleSheet.create({
   vinMeterValid: { backgroundColor: colors.green },
   vinCount: { width: 34, textAlign: "right", fontSize: 9, color: colors.muted, fontWeight: "800" },
   fieldGroup: { borderTopWidth: 1, borderColor: "#EEF1F0", paddingTop: 17, marginBottom: 2 },
+  vehicleDetailsCard: {
+    borderWidth: 1,
+    borderColor: "#E1EBE6",
+    borderRadius: 13,
+    backgroundColor: "#F8FBF9",
+    padding: 14,
+    marginTop: 14,
+    marginBottom: 14,
+  },
+  vehicleDetailsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 9,
+  },
+  vehicleDetailsIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    backgroundColor: colors.greenPale,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 9,
+  },
+  vehicleDetailsIconText: { color: colors.green, fontSize: 14, fontWeight: "900" },
+  vehicleDetailsHeading: { flex: 1 },
+  vehicleDetailsVin: { color: colors.inkSoft, fontSize: 9, letterSpacing: 0.6, marginTop: 3 },
+  vehicleDetailRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    borderTopWidth: 1,
+    borderColor: "#E9EFEC",
+    paddingVertical: 8,
+    gap: 12,
+  },
+  vehicleDetailLabel: { color: colors.inkSoft, fontSize: 11, fontWeight: "600", width: 78 },
+  vehicleDetailValue: {
+    color: colors.ink,
+    fontSize: 11,
+    lineHeight: 16,
+    fontWeight: "800",
+    flex: 1,
+    textAlign: "right",
+  },
+  vehicleDetailsNote: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 4 },
+  vinErrorBox: {
+    borderRadius: 10,
+    backgroundColor: colors.orangePale,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 11,
+  },
+  vinErrorText: { color: "#78513F", fontSize: 11, lineHeight: 16 },
   sectionLabel: { color: colors.ink, fontSize: 13, fontWeight: "800", marginBottom: 5 },
   sectionHint: { color: colors.inkSoft, fontSize: 11, lineHeight: 16, marginBottom: 14 },
   yearField: { width: "36%" },
