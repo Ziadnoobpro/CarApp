@@ -3,6 +3,7 @@ export type SalvageYard = {
   name: string;
   address: string;
   distanceKm: number;
+  distanceSource?: "driving_route" | "straight_line";
   phoneNumber?: string;
 };
 
@@ -50,6 +51,66 @@ function distanceInKm(from: Coordinates, to: Coordinates) {
   return 6371 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
 }
 
+async function drivingDistanceInKm(
+  origin: Coordinates,
+  destination: Coordinates,
+  apiKey: string,
+) {
+  try {
+    const response = await fetch(
+      "https://routes.googleapis.com/directions/v2:computeRoutes",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": apiKey,
+          "X-Goog-FieldMask": "routes.distanceMeters",
+        },
+        body: JSON.stringify({
+          origin: {
+            location: {
+              latLng: {
+                latitude: origin.latitude,
+                longitude: origin.longitude,
+              },
+            },
+          },
+          destination: {
+            location: {
+              latLng: {
+                latitude: destination.latitude,
+                longitude: destination.longitude,
+              },
+            },
+          },
+          travelMode: "DRIVE",
+          routingPreference: "TRAFFIC_UNAWARE",
+          units: "METRIC",
+        }),
+      },
+    );
+    if (!response.ok) return null;
+
+    const payload: unknown = await response.json();
+    if (!payload || typeof payload !== "object" || !("routes" in payload)) {
+      return null;
+    }
+    const routes = (payload as { routes?: unknown }).routes;
+    if (!Array.isArray(routes) || routes.length === 0) return null;
+    const firstRoute = routes[0];
+    if (
+      !firstRoute ||
+      typeof firstRoute !== "object" ||
+      typeof (firstRoute as Record<string, unknown>).distanceMeters !== "number"
+    ) {
+      return null;
+    }
+    return (firstRoute as { distanceMeters: number }).distanceMeters / 1000;
+  } catch {
+    return null;
+  }
+}
+
 function fallbackResult(message: string): SalvageYardSearchResult {
   return {
     yards: kelownaFallbackYards,
@@ -68,6 +129,7 @@ function noResultsResult(message: string): SalvageYardSearchResult {
 
 export async function searchSalvageYards(
   coordinates: Coordinates,
+  radiusMiles: number,
 ): Promise<SalvageYardSearchResult> {
   const apiKey = process.env.EXPO_PUBLIC_GOOGLE_PLACES_API_KEY?.trim();
   if (!apiKey) {
@@ -94,7 +156,7 @@ export async function searchSalvageYards(
               latitude: coordinates.latitude,
               longitude: coordinates.longitude,
             },
-            radius: 25000,
+            radius: Math.min(radiusMiles * 1609.344, 50000),
           },
         },
       }),
@@ -122,7 +184,8 @@ export async function searchSalvageYards(
       return noResultsResult("Google Places found no nearby salvage yards.");
     }
 
-    const yards = places.flatMap((place: unknown): SalvageYard[] => {
+    const placeCandidates = places.flatMap(
+      (place: unknown): (SalvageYard & { coordinates: Coordinates })[] => {
       if (!place || typeof place !== "object") return [];
       const record = place as Record<string, unknown>;
       const displayName = record.displayName;
@@ -154,24 +217,54 @@ export async function searchSalvageYards(
           name: (displayName as { text: string }).text,
           address: record.formattedAddress,
           distanceKm: distanceInKm(coordinates, placeCoordinates as Coordinates),
+          distanceSource: "straight_line",
+          coordinates: placeCoordinates as Coordinates,
           ...(typeof record.nationalPhoneNumber === "string"
             ? { phoneNumber: record.nationalPhoneNumber }
             : {}),
         },
       ];
-    });
+      },
+    );
 
-    if (yards.length === 0) {
+    if (placeCandidates.length === 0) {
       return fallbackResult(
         "Google Places returned invalid yard data; showing Kelowna example yards.",
       );
     }
 
+    const yards = await Promise.all(
+      placeCandidates.map(async (yard) => {
+        const drivingDistanceKm = await drivingDistanceInKm(
+          coordinates,
+          yard.coordinates,
+          apiKey,
+        );
+        const distanceKm = drivingDistanceKm ?? yard.distanceKm;
+        return {
+          id: yard.id,
+          name: yard.name,
+          address: yard.address,
+          distanceKm,
+          distanceSource: drivingDistanceKm === null ? "straight_line" as const : "driving_route" as const,
+          ...(yard.phoneNumber ? { phoneNumber: yard.phoneNumber } : {}),
+        };
+      }),
+    );
+    const radiusKm = radiusMiles * 1.609344;
+    const nearbyYards = yards
+      .filter((yard) => yard.distanceKm <= radiusKm)
+      .sort((left, right) => left.distanceKm - right.distanceKm);
+
     return {
-      yards: yards
-        .sort((left, right) => left.distanceKm - right.distanceKm),
+      yards: nearbyYards,
       source: "google_places",
-      message: "Nearby salvage yards from Google Places.",
+      message:
+        nearbyYards.length === 0
+          ? `No salvage yards were found within ${radiusMiles} miles.`
+          : nearbyYards.some((yard) => yard.distanceSource === "straight_line")
+            ? "Driving distance is unavailable for some yards; those distances are straight-line estimates."
+            : "Nearby salvage yards, sorted by driving distance.",
     };
   } catch {
     return fallbackResult(

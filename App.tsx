@@ -123,6 +123,7 @@ const parts = [
 
 const availabilityOptions = ["All", "In Stock", "Low Stock", "On Hold"] as const;
 type PartsAvailability = Exclude<(typeof availabilityOptions)[number], "All">;
+const salvageYardRadiusOptions = [5, 10, 15, 20, 25, 30, 40, 50] as const;
 
 type AvailablePart = {
   id: string;
@@ -546,11 +547,17 @@ function SalvageYardsSection({
   onMessageYard,
   result,
   isLoading,
+  selectedRadiusMiles,
+  onSelectRadius,
 }: {
   onMessageYard: (yard: SalvageYard) => void;
   result: SalvageYardSearchResult | null;
   isLoading: boolean;
+  selectedRadiusMiles: number | null;
+  onSelectRadius: (radiusMiles: number) => void;
 }) {
+  const [radiusMenuOpen, setRadiusMenuOpen] = useState(false);
+
   return (
     <View style={styles.availablePartsSection}>
       <View style={styles.availablePartsHeading}>
@@ -558,37 +565,81 @@ function SalvageYardsSection({
           <Text style={styles.eyebrow}>LOCAL SEARCH</Text>
           <Text style={styles.availablePartsTitle}>Nearby salvage yards</Text>
         </View>
-        {isLoading ? (
-          <ActivityIndicator color={colors.green} size="small" />
-        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: radiusMenuOpen }}
+          onPress={() => setRadiusMenuOpen((open) => !open)}
+          style={styles.radiusDropdownButton}
+        >
+          <Text style={styles.radiusDropdownText}>
+            {selectedRadiusMiles === null
+              ? "Select radius"
+              : `${selectedRadiusMiles} miles`}
+          </Text>
+          <Text style={styles.radiusDropdownArrow}>{radiusMenuOpen ? "⌃" : "⌄"}</Text>
+        </Pressable>
       </View>
-      <Text style={styles.nearbyYardsMessage}>
-        {isLoading
-          ? "Checking location and searching nearby yards…"
-          : result?.message ?? "Nearby yard results will appear here."}
-      </Text>
-      {result?.yards.map((yard) => (
-        <View key={yard.id} style={styles.nearbyYardCard}>
-          <View style={styles.nearbyYardTop}>
-            <Text style={styles.nearbyYardName}>{yard.name}</Text>
-            {result.source === "google_places" ? (
-              <Text style={styles.nearbyYardDistance}>
-                {yard.distanceKm.toFixed(1)} km
+      {radiusMenuOpen ? (
+        <View style={styles.radiusDropdownOptions}>
+          {salvageYardRadiusOptions.map((radiusMiles) => (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: selectedRadiusMiles === radiusMiles }}
+              key={radiusMiles}
+              onPress={() => {
+                setRadiusMenuOpen(false);
+                onSelectRadius(radiusMiles);
+              }}
+              style={[
+                styles.radiusDropdownOption,
+                selectedRadiusMiles === radiusMiles && styles.radiusDropdownOptionSelected,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.radiusDropdownOptionText,
+                  selectedRadiusMiles === radiusMiles &&
+                    styles.radiusDropdownOptionTextSelected,
+                ]}
+              >
+                {radiusMiles} miles
               </Text>
-            ) : null}
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => onMessageYard(yard)}
-            style={({ pressed }) => [
-              styles.messageYardButton,
-              pressed && styles.buttonPressed,
-            ]}
-          >
-            <Text style={styles.messageYardButtonText}>Message yard</Text>
-          </Pressable>
+            </Pressable>
+          ))}
         </View>
-      ))}
+      ) : null}
+      <Text style={styles.nearbyYardsMessage}>
+        {selectedRadiusMiles === null
+          ? "Select a radius to load nearby salvage yards"
+          : isLoading
+            ? "Checking location and searching nearby yards…"
+            : result?.message ?? "Nearby yard results will appear here."}
+      </Text>
+      {selectedRadiusMiles !== null
+        ? result?.yards.map((yard) => (
+            <View key={yard.id} style={styles.nearbyYardCard}>
+              <View style={styles.nearbyYardTop}>
+                <Text style={styles.nearbyYardName}>{yard.name}</Text>
+                {result.source === "google_places" ? (
+                  <Text style={styles.nearbyYardDistance}>
+                    {yard.distanceKm.toFixed(1)} km
+                    {yard.distanceSource === "straight_line" ? " straight-line" : ""}
+                  </Text>
+                ) : null}
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onMessageYard(yard)}
+                style={({ pressed }) => [
+                  styles.messageYardButton,
+                  pressed && styles.buttonPressed,
+                ]}
+              >
+                <Text style={styles.messageYardButtonText}>Message yard</Text>
+              </Pressable>
+            </View>
+          ))
+        : null}
       {result?.source === "kelowna_fallback" ? (
         <Text style={styles.nearbyYardDisclaimer}>
           Fallback examples only; these are not verified business listings.
@@ -1529,6 +1580,7 @@ function MainApp({
   const [salvageYardSearch, setSalvageYardSearch] =
     useState<SalvageYardSearchResult | null>(null);
   const [isSearchingSalvageYards, setIsSearchingSalvageYards] = useState(false);
+  const [selectedYardRadiusMiles, setSelectedYardRadiusMiles] = useState<number | null>(null);
   const [isDecodingVin, setIsDecodingVin] = useState(false);
   const [vinDecodeError, setVinDecodeError] = useState("");
   const [year, setYear] = useState("");
@@ -1746,6 +1798,7 @@ function MainApp({
     yardSearchRequestId.current += 1;
     setSalvageYardSearch(null);
     setIsSearchingSalvageYards(false);
+    setSelectedYardRadiusMiles(null);
     setIsDecodingVin(false);
     setVinDecodeError("");
     setYear("");
@@ -1753,8 +1806,9 @@ function MainApp({
     setModel("");
   }
 
-  async function loadNearbySalvageYards() {
+  async function loadNearbySalvageYards(radiusMiles: number) {
     const requestId = ++yardSearchRequestId.current;
+    setSalvageYardSearch(null);
     setIsSearchingSalvageYards(true);
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
@@ -1775,7 +1829,7 @@ function MainApp({
       const result = await searchSalvageYards({
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
-      });
+      }, radiusMiles);
       if (yardSearchRequestId.current === requestId) {
         setSalvageYardSearch(result);
       }
@@ -1792,6 +1846,11 @@ function MainApp({
         setIsSearchingSalvageYards(false);
       }
     }
+  }
+
+  function selectYardRadius(radiusMiles: number) {
+    setSelectedYardRadiusMiles(radiusMiles);
+    void loadNearbySalvageYards(radiusMiles);
   }
 
   async function decodeVin() {
@@ -1844,7 +1903,6 @@ function MainApp({
       setYear(vehicle.year);
       setMake(vehicle.make);
       setModel(vehicle.model);
-      void loadNearbySalvageYards();
     } catch (error) {
       if (decodeRequestId.current !== requestId || vinRef.current !== requestVin) return;
       if (error instanceof Error && error.name === "AbortError") return;
@@ -1989,7 +2047,9 @@ function MainApp({
                         <SalvageYardsSection
                           isLoading={isSearchingSalvageYards}
                           onMessageYard={openYardChat}
+                          onSelectRadius={selectYardRadius}
                           result={salvageYardSearch}
+                          selectedRadiusMiles={selectedYardRadiusMiles}
                         />
                       </>
                     ) : null}
@@ -2069,17 +2129,6 @@ function MainApp({
                         value={details}
                       />
                       <Text style={styles.fieldHelper}>Optional — add color, side, or damage notes.</Text>
-                    </View>
-
-                    <View style={styles.radiusCard}>
-                      <View style={styles.radiusIcon}>
-                        <Text style={styles.radiusIconText}>25</Text>
-                      </View>
-                      <View style={styles.radiusCopy}>
-                        <Text style={styles.radiusTitle}>Search within 25 miles</Text>
-                        <Text style={styles.radiusSubtitle}>Your chosen local search area</Text>
-                      </View>
-                      <Text style={styles.radiusLock}>SET</Text>
                     </View>
 
                     <InfoNote>
@@ -2597,8 +2646,42 @@ const styles = StyleSheet.create({
   },
   vinErrorText: { color: "#78513F", fontSize: 11, lineHeight: 16 },
   availablePartsSection: { marginTop: 8, marginBottom: 18 },
-  nearbyYardsSection: { marginTop: 2, marginBottom: 18 },
   nearbyYardsMessage: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginBottom: 9 },
+  radiusDropdownButton: {
+    minHeight: 36,
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+    paddingHorizontal: 10,
+    marginLeft: 8,
+  },
+  radiusDropdownText: { color: colors.green, fontSize: 10, fontWeight: "800" },
+  radiusDropdownArrow: { color: colors.inkSoft, fontSize: 14, marginLeft: 8 },
+  radiusDropdownOptions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 7,
+    padding: 10,
+    backgroundColor: colors.white,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    marginBottom: 10,
+  },
+  radiusDropdownOption: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.paper,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  radiusDropdownOptionSelected: { backgroundColor: colors.greenPale, borderColor: colors.green },
+  radiusDropdownOptionText: { color: colors.inkSoft, fontSize: 9, fontWeight: "700" },
+  radiusDropdownOptionTextSelected: { color: colors.green, fontWeight: "900" },
   nearbyYardCard: {
     backgroundColor: colors.white,
     borderRadius: 12,
@@ -2612,7 +2695,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  nearbyYardName: { color: colors.ink, fontSize: 11, fontWeight: "800" },
+  nearbyYardName: { color: colors.ink, fontSize: 11, fontWeight: "800", flex: 1, paddingRight: 8 },
   nearbyYardDistance: { color: colors.green, fontSize: 10, fontWeight: "900" },
   nearbyYardDisclaimer: { color: colors.muted, fontSize: 8, lineHeight: 12, marginTop: 3 },
   availablePartsHeading: {
@@ -2874,30 +2957,6 @@ const styles = StyleSheet.create({
   partOptionText: { color: colors.inkSoft, fontSize: 10, fontWeight: "700", flexShrink: 1 },
   partOptionTextSelected: { color: colors.green, fontWeight: "800" },
   textArea: { minHeight: 86, paddingTop: 12, paddingBottom: 12 },
-  radiusCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor: "#E1EBE6",
-    backgroundColor: "#F5FAF7",
-    padding: 12,
-    marginTop: 1,
-    marginBottom: 14,
-  },
-  radiusIcon: {
-    width: 37,
-    height: 37,
-    borderRadius: 12,
-    backgroundColor: colors.greenPale,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  radiusIconText: { color: colors.green, fontSize: 11, fontWeight: "900" },
-  radiusCopy: { marginLeft: 10, flex: 1 },
-  radiusTitle: { color: colors.ink, fontSize: 12, fontWeight: "800" },
-  radiusSubtitle: { color: colors.inkSoft, fontSize: 10, marginTop: 3 },
-  radiusLock: { color: colors.green, fontSize: 9, fontWeight: "900", letterSpacing: 0.8 },
   infoNote: {
     flexDirection: "row",
     alignItems: "flex-start",
