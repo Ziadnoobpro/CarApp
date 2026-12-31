@@ -44,6 +44,65 @@ const demoQuotes = [
   { yard: "Sample Yard C", price: "$248", distance: "22 mi", stock: "Example: in stock" },
 ];
 
+const availabilityOptions = ["All", "In Stock", "Low Stock", "On Hold"] as const;
+type PartsAvailability = Exclude<(typeof availabilityOptions)[number], "All">;
+
+const availableParts = [
+  {
+    id: "front-bumper",
+    name: "Front Bumper",
+    yard: "Northside Auto Recyclers",
+    distanceKm: 8.4,
+    priceCad: 285,
+    condition: "Grade A",
+    status: "In Stock",
+  },
+  {
+    id: "headlight-assembly",
+    name: "Headlight Assembly",
+    yard: "Maple Leaf Salvage",
+    distanceKm: 12.7,
+    priceCad: 164.5,
+    condition: "Used - Good",
+    status: "Low Stock",
+  },
+  {
+    id: "alternator",
+    name: "Alternator",
+    yard: "Cityline Auto Parts",
+    distanceKm: 18.2,
+    priceCad: 139.99,
+    condition: "Grade A",
+    status: "In Stock",
+  },
+  {
+    id: "side-mirror",
+    name: "Side Mirror",
+    yard: "Highway 7 Auto Wreckers",
+    distanceKm: 23.6,
+    priceCad: 98,
+    condition: "Needs Paint",
+    status: "On Hold",
+  },
+  {
+    id: "rear-bumper",
+    name: "Rear Bumper",
+    yard: "Maple Leaf Salvage",
+    distanceKm: 12.7,
+    priceCad: 310,
+    condition: "Used - Good",
+    status: "Low Stock",
+  },
+] satisfies Array<{
+  id: string;
+  name: string;
+  yard: string;
+  distanceKm: number;
+  priceCad: number;
+  condition: string;
+  status: PartsAvailability;
+}>;
+
 const ONBOARDING_STORAGE_KEY = "partscout:onboarding:v1";
 const referralOptions = ["TikTok", "Instagram", "Friend", "Google/App Store", "Other"];
 const interestOptions = [
@@ -300,6 +359,115 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
       <Text style={styles.vehicleDetailsNote}>
         Decoded using NHTSA vPIC. Please review the details before continuing.
       </Text>
+    </View>
+  );
+}
+
+function AvailablePartsSection() {
+  const [search, setSearch] = useState("");
+  const [selectedAvailability, setSelectedAvailability] =
+    useState<(typeof availabilityOptions)[number]>("All");
+  const statusStyles = {
+    "In Stock": { badge: styles.partStatusInStock, text: styles.partStatusTextInStock },
+    "Low Stock": { badge: styles.partStatusLowStock, text: styles.partStatusTextLowStock },
+    "On Hold": { badge: styles.partStatusOnHold, text: styles.partStatusTextOnHold },
+  };
+  const filteredParts = availableParts.filter((part) => {
+    const matchesName = part.name.toLowerCase().includes(search.trim().toLowerCase());
+    const matchesAvailability =
+      selectedAvailability === "All" || part.status === selectedAvailability;
+    return matchesName && matchesAvailability;
+  });
+
+  return (
+    <View style={styles.availablePartsSection}>
+      <View style={styles.availablePartsHeading}>
+        <View>
+          <Text style={styles.eyebrow}>EXAMPLE LISTINGS</Text>
+          <Text style={styles.availablePartsTitle}>Available Parts</Text>
+        </View>
+        <Text style={styles.availablePartsCount}>{filteredParts.length} options</Text>
+      </View>
+      <Text style={styles.availablePartsDisclaimer}>
+        Sample inventory only. Part fitment, availability, and prices are not verified or live.
+      </Text>
+
+      <TextInput
+        accessibilityLabel="Search available parts"
+        autoCapitalize="none"
+        autoCorrect={false}
+        onChangeText={setSearch}
+        placeholder="Search by part name"
+        placeholderTextColor={colors.muted}
+        style={styles.partsSearchInput}
+        value={search}
+      />
+
+      <View style={styles.availabilityFilters}>
+        {availabilityOptions.map((option) => {
+          const selected = selectedAvailability === option;
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              key={option}
+              onPress={() => setSelectedAvailability(option)}
+              style={[
+                styles.availabilityFilter,
+                selected && styles.availabilityFilterSelected,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.availabilityFilterText,
+                  selected && styles.availabilityFilterTextSelected,
+                ]}
+              >
+                {option}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {filteredParts.length > 0 ? (
+        filteredParts.map((part) => (
+          <View key={part.id} style={styles.availablePartCard}>
+            <View style={styles.availablePartTop}>
+              <Text style={styles.availablePartName}>{part.name}</Text>
+              <View
+                style={[
+                  styles.partStatusBadge,
+                  statusStyles[part.status].badge,
+                ]}
+              >
+                <Text
+                  style={[styles.partStatusText, statusStyles[part.status].text]}
+                >
+                  {part.status}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.availablePartYard}>{part.yard}</Text>
+            <View style={styles.availablePartDetails}>
+              <Text style={styles.availablePartCondition}>{part.condition}</Text>
+              <Text style={styles.availablePartDistance}>
+                {part.distanceKm.toFixed(1)} km away
+              </Text>
+            </View>
+            <Text style={styles.availablePartPrice}>
+              {part.priceCad.toLocaleString("en-CA", {
+                style: "currency",
+                currency: "CAD",
+              })}
+            </Text>
+          </View>
+        ))
+      ) : (
+        <View style={styles.noPartsCard}>
+          <Text style={styles.noPartsText}>No sample parts match that search.</Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -896,7 +1064,12 @@ function MainApp({ firstName }: { firstName: string }) {
                       </View>
                     ) : null}
 
-                    {decodedVehicle ? <VehicleDetailsCard vehicle={decodedVehicle} /> : null}
+                    {decodedVehicle ? (
+                      <>
+                        <VehicleDetailsCard vehicle={decodedVehicle} />
+                        <AvailablePartsSection />
+                      </>
+                    ) : null}
 
                     <PrimaryButton
                       disabled={!vehicleIsComplete}
@@ -1342,6 +1515,95 @@ const styles = StyleSheet.create({
     marginTop: 11,
   },
   vinErrorText: { color: "#78513F", fontSize: 11, lineHeight: 16 },
+  availablePartsSection: { marginTop: 8, marginBottom: 18 },
+  availablePartsHeading: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-end",
+    marginBottom: 5,
+  },
+  availablePartsTitle: {
+    color: colors.ink,
+    fontSize: 19,
+    fontWeight: "800",
+    marginTop: 5,
+  },
+  availablePartsCount: { color: colors.inkSoft, fontSize: 10, fontWeight: "700" },
+  availablePartsDisclaimer: {
+    color: colors.inkSoft,
+    fontSize: 10,
+    lineHeight: 15,
+    marginBottom: 12,
+  },
+  partsSearchInput: {
+    minHeight: 43,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    color: colors.ink,
+    fontSize: 12,
+    backgroundColor: "#FBFCFB",
+    marginBottom: 10,
+  },
+  availabilityFilters: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 7,
+    marginBottom: 11,
+  },
+  availabilityFilter: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 16,
+    backgroundColor: "#F5F7F6",
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  availabilityFilterSelected: { borderColor: colors.green, backgroundColor: colors.greenPale },
+  availabilityFilterText: { color: colors.inkSoft, fontSize: 9, fontWeight: "700" },
+  availabilityFilterTextSelected: { color: colors.green, fontWeight: "800" },
+  availablePartCard: {
+    backgroundColor: colors.white,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: 13,
+    marginBottom: 8,
+  },
+  availablePartTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 8,
+  },
+  availablePartName: { color: colors.ink, fontSize: 13, fontWeight: "800", flex: 1 },
+  partStatusBadge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 5 },
+  partStatusInStock: { backgroundColor: colors.greenPale },
+  partStatusLowStock: { backgroundColor: "#FFF4DD" },
+  partStatusOnHold: { backgroundColor: colors.orangePale },
+  partStatusText: { fontSize: 8, fontWeight: "900" },
+  partStatusTextInStock: { color: colors.green },
+  partStatusTextLowStock: { color: "#8A631C" },
+  partStatusTextOnHold: { color: "#AD5B36" },
+  availablePartYard: { color: colors.inkSoft, fontSize: 10, marginTop: 6 },
+  availablePartDetails: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginTop: 10,
+  },
+  availablePartCondition: { color: colors.inkSoft, fontSize: 9, fontWeight: "700" },
+  availablePartDistance: { color: colors.muted, fontSize: 9 },
+  availablePartPrice: { color: colors.ink, fontSize: 17, fontWeight: "900", marginTop: 9 },
+  noPartsCard: {
+    backgroundColor: colors.white,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: 16,
+  },
+  noPartsText: { color: colors.inkSoft, fontSize: 11, textAlign: "center" },
   sectionLabel: { color: colors.ink, fontSize: 13, fontWeight: "800", marginBottom: 5 },
   sectionHint: { color: colors.inkSoft, fontSize: 11, lineHeight: 16, marginBottom: 14 },
   yearField: { width: "36%" },
