@@ -1,5 +1,7 @@
-import { useState } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useEffect, useState } from "react";
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -42,8 +44,49 @@ const demoQuotes = [
   { yard: "Sample Yard C", price: "$248", distance: "22 mi", stock: "Example: in stock" },
 ];
 
+const ONBOARDING_STORAGE_KEY = "partscout:onboarding:v1";
+const referralOptions = ["TikTok", "Instagram", "Friend", "Google/App Store", "Other"];
+const interestOptions = [
+  "Repairing after a crash",
+  "Finding specific car parts",
+  "Flipping/rebuilding salvage cars",
+  "Checking a VIN",
+];
+
+type OnboardingAnswers = {
+  firstName: string;
+  lastName: string;
+  age: string;
+  referral: string;
+  interests: string[];
+};
+
+type SavedOnboarding = OnboardingAnswers & { completed: boolean };
+
+const emptyOnboardingAnswers: OnboardingAnswers = {
+  firstName: "",
+  lastName: "",
+  age: "",
+  referral: "",
+  interests: [],
+};
+
 function isValidVinFormat(value: string) {
   return /^[A-HJ-NPR-Z0-9]{17}$/.test(value);
+}
+
+function isSavedOnboarding(value: unknown): value is SavedOnboarding {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.completed === "boolean" &&
+    typeof record.firstName === "string" &&
+    typeof record.lastName === "string" &&
+    typeof record.age === "string" &&
+    typeof record.referral === "string" &&
+    Array.isArray(record.interests) &&
+    record.interests.every((interest) => typeof interest === "string")
+  );
 }
 
 function Field({
@@ -113,7 +156,7 @@ function PrimaryButton({
   );
 }
 
-function AppHeader() {
+function AppHeader({ firstName }: { firstName: string }) {
   return (
     <View style={styles.hero}>
       <View style={styles.brandRow}>
@@ -129,8 +172,10 @@ function AppHeader() {
       <Text style={styles.heroSubtitle}>
         Tell us what was damaged and compare nearby OEM part options.
       </Text>
+      <Text style={styles.welcomeText}>
+        {firstName.trim() ? `Welcome, ${firstName.trim()}!` : "Welcome to PartScout!"}
+      </Text>
       <View style={styles.heroFoot}>
-        <View style={styles.heroFootDot} />
         <Text style={styles.heroFootText}>A simple place to start after a crash</Text>
       </View>
     </View>
@@ -167,6 +212,375 @@ function InfoNote({ children }: { children: string }) {
 }
 
 export default function App() {
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [storageState, setStorageState] = useState<"loading" | "ready" | "error">("loading");
+  const [storageError, setStorageError] = useState("");
+  const [onboardingCompleted, setOnboardingCompleted] = useState(false);
+  const [onboardingAnswers, setOnboardingAnswers] =
+    useState<OnboardingAnswers>(emptyOnboardingAnswers);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadOnboarding() {
+      setStorageState("loading");
+      setStorageError("");
+
+      try {
+        const storedValue = await AsyncStorage.getItem(ONBOARDING_STORAGE_KEY);
+        if (!active) return;
+
+        if (storedValue === null) {
+          setOnboardingAnswers(emptyOnboardingAnswers);
+          setOnboardingCompleted(false);
+        } else {
+          const parsedValue: unknown = JSON.parse(storedValue);
+          if (!isSavedOnboarding(parsedValue)) {
+            throw new Error("Saved onboarding data has an unexpected format.");
+          }
+          setOnboardingAnswers(parsedValue);
+          setOnboardingCompleted(parsedValue.completed);
+        }
+        setStorageState("ready");
+      } catch {
+        if (active) {
+          setStorageError("We couldn’t load your saved setup. Please try again.");
+          setStorageState("error");
+        }
+      }
+    }
+
+    void loadOnboarding();
+    return () => {
+      active = false;
+    };
+  }, [loadAttempt]);
+
+  async function finishOnboarding(answers: OnboardingAnswers) {
+    const savedValue: SavedOnboarding = { ...answers, completed: true };
+    await AsyncStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(savedValue));
+    setOnboardingAnswers(answers);
+    setOnboardingCompleted(true);
+  }
+
+  if (storageState === "loading") {
+    return (
+      <SafeAreaView style={styles.startupScreen}>
+        <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+        <ActivityIndicator color={colors.green} size="large" />
+        <Text style={styles.startupText}>Getting PartScout ready…</Text>
+      </SafeAreaView>
+    );
+  }
+
+  if (storageState === "error") {
+    return (
+      <SafeAreaView style={styles.startupScreen}>
+        <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+        <Text style={styles.cardTitle}>We couldn’t open PartScout.</Text>
+        <Text style={styles.cardIntro}>{storageError}</Text>
+        <PrimaryButton onPress={() => setLoadAttempt((attempt) => attempt + 1)} title="Try again" />
+      </SafeAreaView>
+    );
+  }
+
+  if (!onboardingCompleted) {
+    return (
+      <Onboarding
+        initialAnswers={onboardingAnswers}
+        onFinish={finishOnboarding}
+      />
+    );
+  }
+
+  return <MainApp firstName={onboardingAnswers.firstName} />;
+}
+
+function Onboarding({
+  initialAnswers,
+  onFinish,
+}: {
+  initialAnswers: OnboardingAnswers;
+  onFinish: (answers: OnboardingAnswers) => Promise<void>;
+}) {
+  const [step, setStep] = useState(0);
+  const [answers, setAnswers] = useState<OnboardingAnswers>(initialAnswers);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+
+  const canContinue = [
+    answers.firstName.trim().length > 0 && answers.lastName.trim().length > 0,
+    /^\d{1,3}$/.test(answers.age) && Number(answers.age) > 0,
+    answers.referral.length > 0,
+    answers.interests.length > 0,
+  ][step];
+
+  async function finish() {
+    setSaving(true);
+    setSaveError("");
+    try {
+      await onFinish(answers);
+    } catch {
+      setSaveError("We couldn’t save your answers. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function toggleInterest(interest: string) {
+    setAnswers((current) => ({
+      ...current,
+      interests: current.interests.includes(interest)
+        ? current.interests.filter((item) => item !== interest)
+        : [...current.interests, interest],
+    }));
+  }
+
+  const stepTitles = [
+    "What should we call you?",
+    "A little about you",
+    "How did you find us?",
+    "What are you looking for?",
+  ];
+  const stepDescriptions = [
+    "Add your name so we can make this feel a little more personal.",
+    "This helps us understand who we’re building PartScout for.",
+    "Pick the place where you first heard about PartScout.",
+    "Choose all the things you’re interested in.",
+  ];
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={styles.flex}
+      >
+        <ScrollView
+          contentContainerStyle={styles.onboardingScroll}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.onboardingPage}>
+            <View style={styles.onboardingHero}>
+              <View style={styles.brandRow}>
+                <View style={styles.brandMark}>
+                  <Text style={styles.brandMarkText}>P</Text>
+                </View>
+                <Text style={styles.brandName}>PARTSCOUT</Text>
+                <Text style={styles.onboardingStepCount}>{step + 1} OF 4</Text>
+              </View>
+              <View style={styles.onboardingProgressTrack}>
+                <View
+                  style={[
+                    styles.onboardingProgressFill,
+                    { width: `${((step + 1) / 4) * 100}%` },
+                  ]}
+                />
+              </View>
+              <Text style={styles.onboardingHeroTitle}>A quick hello</Text>
+              <Text style={styles.onboardingHeroText}>
+                A few quick taps help us make your experience feel right.
+              </Text>
+            </View>
+
+            <View style={styles.onboardingCard}>
+              <Text style={styles.eyebrow}>LET’S GET TO KNOW YOU</Text>
+              <Text style={styles.cardTitle}>{stepTitles[step]}</Text>
+              <Text style={styles.cardIntro}>{stepDescriptions[step]}</Text>
+
+              {step === 0 ? (
+                <>
+                  <Field
+                    label="First name"
+                    onChangeText={(firstName) =>
+                      setAnswers((current) => ({ ...current, firstName }))
+                    }
+                    placeholder="Your first name"
+                    value={answers.firstName}
+                  />
+                  <Field
+                    label="Last name"
+                    onChangeText={(lastName) =>
+                      setAnswers((current) => ({ ...current, lastName }))
+                    }
+                    placeholder="Your last name"
+                    value={answers.lastName}
+                  />
+                </>
+              ) : null}
+
+              {step === 1 ? (
+                <Field
+                  keyboardType="numeric"
+                  label="Age"
+                  maxLength={3}
+                  onChangeText={(age) =>
+                    setAnswers((current) => ({
+                      ...current,
+                      age: age.replace(/\D/g, ""),
+                    }))
+                  }
+                  placeholder="Your age"
+                  value={answers.age}
+                />
+              ) : null}
+
+              {step === 2 ? (
+                <View style={styles.onboardingChoices}>
+                  {referralOptions.map((option) => {
+                    const selected = answers.referral === option;
+                    return (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        key={option}
+                        onPress={() =>
+                          setAnswers((current) => ({ ...current, referral: option }))
+                        }
+                        style={[
+                          styles.onboardingChoice,
+                          selected && styles.onboardingChoiceSelected,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.onboardingChoiceText,
+                            selected && styles.onboardingChoiceTextSelected,
+                          ]}
+                        >
+                          {option}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {step === 3 ? (
+                <View style={styles.onboardingChoices}>
+                  {interestOptions.map((option) => {
+                    const selected = answers.interests.includes(option);
+                    return (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        key={option}
+                        onPress={() => toggleInterest(option)}
+                        style={[
+                          styles.onboardingChoice,
+                          styles.onboardingInterestChoice,
+                          selected && styles.onboardingChoiceSelected,
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.onboardingCheck,
+                            selected && styles.onboardingCheckSelected,
+                          ]}
+                        >
+                          {selected ? <Text style={styles.onboardingCheckMark}>✓</Text> : null}
+                        </View>
+                        <Text
+                          style={[
+                            styles.onboardingChoiceText,
+                            selected && styles.onboardingChoiceTextSelected,
+                          ]}
+                        >
+                          {option}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {saveError ? <Text style={styles.onboardingError}>{saveError}</Text> : null}
+
+              <View style={styles.onboardingButtons}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={step === 0 || saving}
+                  onPress={() => setStep((current) => current - 1)}
+                  style={[
+                    styles.onboardingBackButton,
+                    (step === 0 || saving) && styles.onboardingBackDisabled,
+                  ]}
+                >
+                  <Text style={styles.onboardingBackText}>Back</Text>
+                </Pressable>
+                {step < 3 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={!canContinue || saving}
+                    onPress={() => setStep((current) => current + 1)}
+                    style={[
+                      styles.onboardingNextButton,
+                      (!canContinue || saving) && styles.buttonDisabled,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.onboardingNextText,
+                        (!canContinue || saving) && styles.buttonDisabledText,
+                      ]}
+                    >
+                      Next
+                    </Text>
+                    <Text
+                      style={[
+                        styles.onboardingNextArrow,
+                        (!canContinue || saving) && styles.buttonDisabledText,
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={!canContinue || saving}
+                    onPress={() => void finish()}
+                    style={[
+                      styles.onboardingNextButton,
+                      (!canContinue || saving) && styles.buttonDisabled,
+                    ]}
+                  >
+                    {saving ? (
+                      <ActivityIndicator color={colors.white} />
+                    ) : (
+                      <Text
+                        style={[
+                          styles.onboardingNextText,
+                          (!canContinue || saving) && styles.buttonDisabledText,
+                        ]}
+                      >
+                        Finish
+                      </Text>
+                    )}
+                  </Pressable>
+                )}
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                disabled={saving}
+                onPress={() => void finish()}
+                style={styles.skipButton}
+              >
+                <Text style={styles.skipButtonText}>Skip for now</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.onboardingPrivacy}>
+              Your answers stay on this device and help personalize your welcome.
+            </Text>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+function MainApp({ firstName }: { firstName: string }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [vin, setVin] = useState("");
   const [year, setYear] = useState("");
@@ -205,7 +619,7 @@ export default function App() {
           keyboardShouldPersistTaps="handled"
         >
           <View style={styles.page}>
-            <AppHeader />
+            <AppHeader firstName={firstName} />
 
             {step < 3 ? (
               <>
@@ -483,6 +897,14 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: colors.ink },
   scrollContent: { flexGrow: 1, backgroundColor: colors.paper, paddingBottom: 24 },
+  startupScreen: {
+    flex: 1,
+    backgroundColor: colors.paper,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 24,
+  },
+  startupText: { color: colors.inkSoft, fontSize: 13, fontWeight: "700", marginTop: 14 },
   page: { width: "100%", maxWidth: 560, alignSelf: "center" },
   hero: {
     backgroundColor: colors.ink,
@@ -514,9 +936,119 @@ const styles = StyleSheet.create({
   heroBadgeText: { color: "#C4D2D9", fontSize: 8, fontWeight: "800", letterSpacing: 0.9 },
   heroTitle: { color: colors.white, fontSize: 31, lineHeight: 36, fontWeight: "800", letterSpacing: -0.7 },
   heroSubtitle: { color: "#CBD6DC", fontSize: 14, lineHeight: 21, marginTop: 10, maxWidth: 330 },
+  welcomeText: { color: "#CBD6DC", fontSize: 12, fontWeight: "800", marginTop: 12 },
   heroFoot: { flexDirection: "row", alignItems: "center", marginTop: 19 },
-  heroFootDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: "#76C1A5", marginRight: 8 },
   heroFootText: { color: "#B7C9D0", fontSize: 11, fontWeight: "600" },
+  onboardingScroll: { flexGrow: 1, backgroundColor: colors.paper, paddingBottom: 24 },
+  onboardingPage: { width: "100%", maxWidth: 560, alignSelf: "center" },
+  onboardingHero: {
+    backgroundColor: colors.ink,
+    paddingHorizontal: 24,
+    paddingTop: 22,
+    paddingBottom: 26,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+  },
+  onboardingStepCount: {
+    marginLeft: "auto",
+    color: "#B7C9D0",
+    fontSize: 9,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+  onboardingProgressTrack: {
+    height: 4,
+    backgroundColor: "#304654",
+    borderRadius: 4,
+    overflow: "hidden",
+    marginTop: 1,
+  },
+  onboardingProgressFill: { height: "100%", backgroundColor: "#76C1A5", borderRadius: 4 },
+  onboardingHeroTitle: {
+    color: colors.white,
+    fontSize: 27,
+    lineHeight: 34,
+    fontWeight: "800",
+    marginTop: 24,
+  },
+  onboardingHeroText: { color: "#CBD6DC", fontSize: 13, lineHeight: 19, marginTop: 6 },
+  onboardingCard: {
+    backgroundColor: colors.white,
+    marginHorizontal: 16,
+    marginTop: 20,
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: "#EDF0EF",
+    shadowColor: "#203A48",
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.045,
+    shadowRadius: 14,
+    elevation: 2,
+  },
+  onboardingChoices: { flexDirection: "row", flexWrap: "wrap", gap: 9, marginBottom: 12 },
+  onboardingChoice: {
+    width: "48%",
+    minHeight: 48,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: "#FBFCFB",
+  },
+  onboardingInterestChoice: { width: "100%", flexDirection: "row", alignItems: "center" },
+  onboardingChoiceSelected: { borderColor: colors.green, backgroundColor: colors.greenPale },
+  onboardingChoiceText: { color: colors.inkSoft, fontSize: 12, lineHeight: 17, fontWeight: "700" },
+  onboardingChoiceTextSelected: { color: colors.green, fontWeight: "800" },
+  onboardingCheck: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: "#B7C4BF",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 10,
+  },
+  onboardingCheckSelected: { backgroundColor: colors.green, borderColor: colors.green },
+  onboardingCheckMark: { color: colors.white, fontSize: 12, lineHeight: 14, fontWeight: "900" },
+  onboardingError: { color: "#A54532", fontSize: 11, lineHeight: 16, marginBottom: 12 },
+  onboardingButtons: { flexDirection: "row", gap: 10, marginTop: 7 },
+  onboardingBackButton: {
+    flex: 1,
+    minHeight: 50,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+  },
+  onboardingBackDisabled: { backgroundColor: "#F8F9F8" },
+  onboardingBackText: { color: colors.inkSoft, fontSize: 13, fontWeight: "800" },
+  onboardingNextButton: {
+    flex: 1,
+    minHeight: 50,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 12,
+    backgroundColor: colors.green,
+  },
+  onboardingNextText: { color: colors.white, fontSize: 13, fontWeight: "800" },
+  onboardingNextArrow: { color: colors.white, fontSize: 23, lineHeight: 25, marginLeft: 5 },
+  skipButton: { alignItems: "center", paddingVertical: 15 },
+  skipButtonText: { color: colors.inkSoft, fontSize: 11, fontWeight: "700" },
+  onboardingPrivacy: {
+    color: colors.muted,
+    fontSize: 9,
+    lineHeight: 14,
+    textAlign: "center",
+    marginTop: 16,
+    marginHorizontal: 24,
+  },
   progressWrap: { paddingHorizontal: 24, paddingTop: 20, paddingBottom: 15 },
   progressTrack: { height: 4, backgroundColor: "#DDE5E2", borderRadius: 4, overflow: "hidden" },
   progressFill: { width: "50%", height: "100%", backgroundColor: colors.green, borderRadius: 4 },
