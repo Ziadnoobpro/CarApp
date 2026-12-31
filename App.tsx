@@ -38,16 +38,20 @@ const parts = [
   "Other",
 ];
 
-const demoQuotes = [
-  { yard: "Sample Yard A", price: "$185", distance: "6 mi", stock: "Example: in stock" },
-  { yard: "Sample Yard B", price: "$220", distance: "14 mi", stock: "Example: ships in 2 days" },
-  { yard: "Sample Yard C", price: "$248", distance: "22 mi", stock: "Example: in stock" },
-];
-
 const availabilityOptions = ["All", "In Stock", "Low Stock", "On Hold"] as const;
 type PartsAvailability = Exclude<(typeof availabilityOptions)[number], "All">;
 
-const availableParts = [
+type AvailablePart = {
+  id: string;
+  name: string;
+  yard: string;
+  distanceKm: number;
+  priceCad: number;
+  condition: string;
+  status: PartsAvailability;
+};
+
+const availableParts: AvailablePart[] = [
   {
     id: "front-bumper",
     name: "Front Bumper",
@@ -93,15 +97,7 @@ const availableParts = [
     condition: "Used - Good",
     status: "Low Stock",
   },
-] satisfies Array<{
-  id: string;
-  name: string;
-  yard: string;
-  distanceKm: number;
-  priceCad: number;
-  condition: string;
-  status: PartsAvailability;
-}>;
+];
 
 const ONBOARDING_STORAGE_KEY = "partscout:onboarding:v1";
 const referralOptions = ["TikTok", "Instagram", "Friend", "Google/App Store", "Other"];
@@ -363,7 +359,11 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
   );
 }
 
-function AvailablePartsSection() {
+function AvailablePartsSection({
+  onShowQuotes,
+}: {
+  onShowQuotes: (part: AvailablePart) => void;
+}) {
   const [search, setSearch] = useState("");
   const [selectedAvailability, setSelectedAvailability] =
     useState<(typeof availabilityOptions)[number]>("All");
@@ -461,6 +461,17 @@ function AvailablePartsSection() {
                 currency: "CAD",
               })}
             </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => onShowQuotes(part)}
+              style={({ pressed }) => [
+                styles.availablePartQuoteButton,
+                pressed && styles.buttonPressed,
+              ]}
+            >
+              <Text style={styles.availablePartQuoteButtonText}>Show sample quotes</Text>
+              <Text style={styles.availablePartQuoteArrow}>›</Text>
+            </Pressable>
           </View>
         ))
       ) : (
@@ -470,6 +481,22 @@ function AvailablePartsSection() {
       )}
     </View>
   );
+}
+
+function findMatchingAvailablePart(requestedName: string) {
+  const normalizedRequest = requestedName.trim().toLowerCase();
+  if (!normalizedRequest) return null;
+
+  const matches = availableParts.filter((availablePart) => {
+    const normalizedPartName = availablePart.name.toLowerCase();
+    return (
+      normalizedPartName === normalizedRequest ||
+      normalizedPartName.startsWith(normalizedRequest) ||
+      normalizedRequest.startsWith(normalizedPartName)
+    );
+  });
+
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export default function App() {
@@ -853,6 +880,7 @@ function MainApp({ firstName }: { firstName: string }) {
   const [part, setPart] = useState("");
   const [otherPart, setOtherPart] = useState("");
   const [details, setDetails] = useState("");
+  const [selectedPartListing, setSelectedPartListing] = useState<AvailablePart | null>(null);
   const vinRef = useRef(vin);
   const decodeRequestId = useRef(0);
   const decodeController = useRef<AbortController | null>(null);
@@ -861,6 +889,13 @@ function MainApp({ firstName }: { firstName: string }) {
   const vehicleIsComplete = vinIsValid && decodedVehicle?.vin === vin;
   const partIsComplete = part.length > 0 && (part !== "Other" || otherPart.trim().length > 0);
   const requestedPart = part === "Other" ? otherPart.trim() : part;
+  const selectedPartStatusStyles = selectedPartListing
+    ? {
+        "In Stock": { badge: styles.partStatusInStock, text: styles.partStatusTextInStock },
+        "Low Stock": { badge: styles.partStatusLowStock, text: styles.partStatusTextLowStock },
+        "On Hold": { badge: styles.partStatusOnHold, text: styles.partStatusTextOnHold },
+      }[selectedPartListing.status]
+    : null;
 
   useEffect(
     () => () => {
@@ -968,6 +1003,7 @@ function MainApp({ firstName }: { firstName: string }) {
 
   function resetRequest() {
     setStep(1);
+    setSelectedPartListing(null);
     handleVinChange("");
     setYear("");
     setMake("");
@@ -1067,7 +1103,12 @@ function MainApp({ firstName }: { firstName: string }) {
                     {decodedVehicle ? (
                       <>
                         <VehicleDetailsCard vehicle={decodedVehicle} />
-                        <AvailablePartsSection />
+                        <AvailablePartsSection
+                          onShowQuotes={(listing) => {
+                            setSelectedPartListing(listing);
+                            setStep(3);
+                          }}
+                        />
                       </>
                     ) : null}
 
@@ -1166,7 +1207,10 @@ function MainApp({ firstName }: { firstName: string }) {
 
                     <PrimaryButton
                       disabled={!partIsComplete}
-                      onPress={() => setStep(3)}
+                      onPress={() => {
+                        setSelectedPartListing(findMatchingAvailablePart(requestedPart));
+                        setStep(3);
+                      }}
                       title="Show sample quotes"
                     />
                     <Pressable
@@ -1202,7 +1246,9 @@ function MainApp({ firstName }: { firstName: string }) {
                   </Text>
                   <Text style={styles.summaryVin}>VIN {vin}</Text>
                   <View style={styles.summaryDivider} />
-                  <Text style={styles.summaryPart}>{requestedPart} · OEM replacement</Text>
+                  <Text style={styles.summaryPart}>
+                    {selectedPartListing?.name ?? requestedPart} · OEM replacement
+                  </Text>
                   {details.trim().length > 0 ? (
                     <Text style={styles.summaryDetails}>{details.trim()}</Text>
                   ) : null}
@@ -1218,33 +1264,58 @@ function MainApp({ firstName }: { firstName: string }) {
                   </View>
                 </View>
 
-                {demoQuotes.map((quote, index) => (
-                  <View key={quote.yard} style={styles.quoteCard}>
+                {selectedPartListing && selectedPartStatusStyles ? (
+                  <View style={styles.quoteCard}>
                     <View style={styles.quoteTop}>
                       <View style={styles.quoteYardRow}>
                         <View style={styles.yardMark}>
                           <Text style={styles.yardMarkText}>Y</Text>
                         </View>
                         <View>
-                          <Text style={styles.quoteYard}>{quote.yard}</Text>
-                          <Text style={styles.quoteDistance}>{quote.distance} away · sample distance</Text>
+                          <Text style={styles.quoteYard}>{selectedPartListing.yard}</Text>
+                          <Text style={styles.quoteDistance}>
+                            {selectedPartListing.distanceKm.toFixed(1)} km away · sample distance
+                          </Text>
                         </View>
                       </View>
-                      {index === 0 ? (
-                        <View style={styles.bestPriceTag}>
-                          <Text style={styles.bestPriceText}>LOWEST</Text>
-                        </View>
-                      ) : null}
+                      <View
+                        style={[
+                          styles.partStatusBadge,
+                          selectedPartStatusStyles.badge,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.partStatusText,
+                            selectedPartStatusStyles.text,
+                          ]}
+                        >
+                          {selectedPartListing.status}
+                        </Text>
+                      </View>
                     </View>
                     <View style={styles.quoteBottom}>
-                      <Text style={styles.quotePrice}>{quote.price}</Text>
+                      <Text style={styles.quotePrice}>
+                        {selectedPartListing.priceCad.toLocaleString("en-CA", {
+                          style: "currency",
+                          currency: "CAD",
+                        })}
+                      </Text>
                       <View style={styles.quoteMeta}>
-                        <Text style={styles.quoteCondition}>Used OEM</Text>
-                        <Text style={styles.quoteStock}>{quote.stock}</Text>
+                        <Text style={styles.quoteCondition}>
+                          {selectedPartListing.condition}
+                        </Text>
+                        <Text style={styles.quoteStock}>Sample listing</Text>
                       </View>
                     </View>
                   </View>
-                ))}
+                ) : (
+                  <View style={styles.noPartsCard}>
+                    <Text style={styles.noPartsText}>
+                      No matching sample yard listing is available for this part yet.
+                    </Text>
+                  </View>
+                )}
 
                 <InfoNote>
                   Sample content is for preview only. Live VIN decoding, yard messaging, inventory,
@@ -1596,6 +1667,17 @@ const styles = StyleSheet.create({
   availablePartCondition: { color: colors.inkSoft, fontSize: 9, fontWeight: "700" },
   availablePartDistance: { color: colors.muted, fontSize: 9 },
   availablePartPrice: { color: colors.ink, fontSize: 17, fontWeight: "900", marginTop: 9 },
+  availablePartQuoteButton: {
+    minHeight: 38,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
+    backgroundColor: colors.greenPale,
+    marginTop: 10,
+  },
+  availablePartQuoteButtonText: { color: colors.green, fontSize: 10, fontWeight: "800" },
+  availablePartQuoteArrow: { color: colors.green, fontSize: 19, lineHeight: 21, marginLeft: 5 },
   noPartsCard: {
     backgroundColor: colors.white,
     borderRadius: 12,
