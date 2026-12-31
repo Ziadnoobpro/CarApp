@@ -6,7 +6,7 @@ import {
   getKelownaFallbackYards,
   searchSalvageYards,
 } from "./salvageYards";
-import type { SalvageYardSearchResult } from "./salvageYards";
+import type { SalvageYard, SalvageYardSearchResult } from "./salvageYards";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -542,142 +542,21 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
   );
 }
 
-function AvailablePartsSection({
+function SalvageYardsSection({
   onMessageYard,
-}: {
-  onMessageYard: (part: AvailablePart) => void;
-}) {
-  const [search, setSearch] = useState("");
-  const [selectedAvailability, setSelectedAvailability] =
-    useState<(typeof availabilityOptions)[number]>("All");
-  const statusStyles = {
-    "In Stock": { badge: styles.partStatusInStock, text: styles.partStatusTextInStock },
-    "Low Stock": { badge: styles.partStatusLowStock, text: styles.partStatusTextLowStock },
-    "On Hold": { badge: styles.partStatusOnHold, text: styles.partStatusTextOnHold },
-  };
-  const filteredParts = availableParts.filter((part) => {
-    const matchesName = part.name.toLowerCase().includes(search.trim().toLowerCase());
-    const matchesAvailability =
-      selectedAvailability === "All" || part.status === selectedAvailability;
-    return matchesName && matchesAvailability;
-  });
-
-  return (
-    <View style={styles.availablePartsSection}>
-      <View style={styles.availablePartsHeading}>
-        <View>
-          <Text style={styles.eyebrow}>EXAMPLE LISTINGS</Text>
-          <Text style={styles.availablePartsTitle}>Available Parts</Text>
-        </View>
-        <Text style={styles.availablePartsCount}>{filteredParts.length} options</Text>
-      </View>
-      <Text style={styles.availablePartsDisclaimer}>
-        Sample inventory only. Part fitment, availability, and prices are not verified or live.
-      </Text>
-
-      <TextInput
-        accessibilityLabel="Search available parts"
-        autoCapitalize="none"
-        autoCorrect={false}
-        onChangeText={setSearch}
-        placeholder="Search by part name"
-        placeholderTextColor={colors.muted}
-        style={styles.partsSearchInput}
-        value={search}
-      />
-
-      <View style={styles.availabilityFilters}>
-        {availabilityOptions.map((option) => {
-          const selected = selectedAvailability === option;
-          return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              key={option}
-              onPress={() => setSelectedAvailability(option)}
-              style={[
-                styles.availabilityFilter,
-                selected && styles.availabilityFilterSelected,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.availabilityFilterText,
-                  selected && styles.availabilityFilterTextSelected,
-                ]}
-              >
-                {option}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {filteredParts.length > 0 ? (
-        filteredParts.map((part) => (
-          <View key={part.id} style={styles.availablePartCard}>
-            <View style={styles.availablePartTop}>
-              <Text style={styles.availablePartName}>{part.name}</Text>
-              <View
-                style={[
-                  styles.partStatusBadge,
-                  statusStyles[part.status].badge,
-                ]}
-              >
-                <Text
-                  style={[styles.partStatusText, statusStyles[part.status].text]}
-                >
-                  {part.status}
-                </Text>
-              </View>
-            </View>
-            <Text style={styles.availablePartYard}>{part.yard}</Text>
-            <View style={styles.availablePartDetails}>
-              <Text style={styles.availablePartCondition}>{part.condition}</Text>
-              <Text style={styles.availablePartDistance}>
-                {part.distanceKm.toFixed(1)} km away
-              </Text>
-            </View>
-            <Text style={styles.availablePartPrice}>
-              {part.priceCad.toLocaleString("en-CA", {
-                style: "currency",
-                currency: "CAD",
-              })}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => onMessageYard(part)}
-              style={({ pressed }) => [
-                styles.messageYardButton,
-                pressed && styles.buttonPressed,
-              ]}
-            >
-              <Text style={styles.messageYardButtonText}>Message Yard</Text>
-            </Pressable>
-          </View>
-        ))
-      ) : (
-        <View style={styles.noPartsCard}>
-          <Text style={styles.noPartsText}>No sample parts match that search.</Text>
-        </View>
-      )}
-    </View>
-  );
-}
-
-function NearbySalvageYardsSection({
   result,
   isLoading,
 }: {
+  onMessageYard: (yard: SalvageYard) => void;
   result: SalvageYardSearchResult | null;
   isLoading: boolean;
 }) {
   return (
-    <View style={styles.nearbyYardsSection}>
+    <View style={styles.availablePartsSection}>
       <View style={styles.availablePartsHeading}>
         <View>
           <Text style={styles.eyebrow}>LOCAL SEARCH</Text>
-          <Text style={styles.availablePartsTitle}>Nearby Salvage Yards</Text>
+          <Text style={styles.availablePartsTitle}>Nearby salvage yards</Text>
         </View>
         {isLoading ? (
           <ActivityIndicator color={colors.green} size="small" />
@@ -690,13 +569,17 @@ function NearbySalvageYardsSection({
       </Text>
       {result?.yards.map((yard) => (
         <View key={yard.id} style={styles.nearbyYardCard}>
-          <View style={styles.nearbyYardCopy}>
-            <Text style={styles.nearbyYardName}>{yard.name}</Text>
-            <Text style={styles.nearbyYardAddress}>{yard.address}</Text>
-          </View>
-          <Text style={styles.nearbyYardDistance}>
-            {yard.distanceKm.toFixed(1)} km
-          </Text>
+          <Text style={styles.nearbyYardName}>{yard.name}</Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => onMessageYard(yard)}
+            style={({ pressed }) => [
+              styles.messageYardButton,
+              pressed && styles.buttonPressed,
+            ]}
+          >
+            <Text style={styles.messageYardButtonText}>Message yard</Text>
+          </Pressable>
         </View>
       ))}
       {result?.source === "kelowna_fallback" ? (
@@ -777,7 +660,9 @@ function YardChatScreen({
             <Text style={styles.chatPartName}>{part.name}</Text>
             <Text style={styles.chatYardName}>{part.yard}</Text>
             <View style={styles.chatHeaderActions}>
-              <Text style={styles.chatDemoPhone}>Demo number: {part.demoPhone}</Text>
+              <Text style={styles.chatDemoPhone}>
+                {part.demoPhone ? `Phone: ${part.demoPhone}` : "No phone number listed"}
+              </Text>
               <Pressable
                 accessibilityRole="button"
                 onPress={onCall}
@@ -1746,8 +1631,30 @@ function MainApp({
     void postYardInquiry(listing, inquiry);
   }
 
+  function openYardChat(yard: SalvageYard) {
+    const matchingPart = findMatchingAvailablePart(requestedPart);
+    setActiveChatPart({
+      id: `${yard.id}-${matchingPart?.id ?? "part-inquiry"}`,
+      yardId: yard.id,
+      name: (matchingPart?.name ?? requestedPart) || "Part inquiry",
+      yard: yard.name,
+      demoPhone: yard.phoneNumber ?? "",
+      distanceKm: yard.distanceKm,
+      priceCad: matchingPart?.priceCad ?? 0,
+      condition: matchingPart?.condition ?? "Not specified",
+      status: matchingPart?.status ?? "On Hold",
+    });
+  }
+
   async function callYard(listing: AvailablePart) {
     const phoneNumber = listing.demoPhone.replace(/[^\d+]/g, "");
+    if (!phoneNumber) {
+      Alert.alert(
+        "No phone number listed",
+        `Google Places did not provide a phone number for ${listing.yard}.`,
+      );
+      return;
+    }
     try {
       await Linking.openURL(`tel:${phoneNumber}`);
     } catch {
@@ -2072,9 +1979,9 @@ function MainApp({
                     {decodedVehicle ? (
                       <>
                         <VehicleDetailsCard vehicle={decodedVehicle} />
-                        <AvailablePartsSection onMessageYard={setActiveChatPart} />
-                        <NearbySalvageYardsSection
+                        <SalvageYardsSection
                           isLoading={isSearchingSalvageYards}
+                          onMessageYard={openYardChat}
                           result={salvageYardSearch}
                         />
                       </>

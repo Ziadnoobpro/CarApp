@@ -8,7 +8,7 @@ export type SalvageYard = {
 
 export type SalvageYardSearchResult = {
   yards: SalvageYard[];
-  source: "google_places" | "kelowna_fallback";
+  source: "google_places" | "kelowna_fallback" | "none";
   message: string;
 };
 
@@ -54,6 +54,14 @@ function fallbackResult(message: string): SalvageYardSearchResult {
   return {
     yards: kelownaFallbackYards,
     source: "kelowna_fallback",
+    message,
+  };
+}
+
+function noResultsResult(message: string): SalvageYardSearchResult {
+  return {
+    yards: [],
+    source: "none",
     message,
   };
 }
@@ -107,8 +115,11 @@ export async function searchSalvageYards(
     const places = (payload as { places?: unknown }).places;
     if (!Array.isArray(places)) {
       return fallbackResult(
-        "No nearby yards were returned; showing Kelowna example yards.",
+        "Google Places returned unexpected data; showing Kelowna example yards.",
       );
+    }
+    if (places.length === 0) {
+      return noResultsResult("Google Places found no nearby salvage yards.");
     }
 
     const yards = places.flatMap((place: unknown): SalvageYard[] => {
@@ -152,7 +163,7 @@ export async function searchSalvageYards(
 
     if (yards.length === 0) {
       return fallbackResult(
-        "No nearby salvage yards were found; showing Kelowna example yards.",
+        "Google Places returned invalid yard data; showing Kelowna example yards.",
       );
     }
 
