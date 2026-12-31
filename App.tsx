@@ -1068,48 +1068,54 @@ export default function App() {
       setStorageError("");
 
       try {
-        const storedValue = await AsyncStorage.getItem(ONBOARDING_STORAGE_KEY);
-        if (!active) return;
-
-        if (storedValue === null) {
+        if (DEV_ALWAYS_REQUIRE_LOGIN_INFO) {
+          await AsyncStorage.removeItem(ONBOARDING_STORAGE_KEY);
+          if (!active) return;
           setOnboardingAnswers(emptyOnboardingAnswers);
           setOnboardingCompleted(false);
           setPaywallCompleted(false);
           setSubscriptionTier(null);
           setSubscriptionAccess(null);
         } else {
-          const parsedValue: unknown = JSON.parse(storedValue);
-          if (!isSavedOnboarding(parsedValue)) {
-            throw new Error("Saved onboarding data has an unexpected format.");
+          const storedValue = await AsyncStorage.getItem(ONBOARDING_STORAGE_KEY);
+          if (!active) return;
+
+          if (storedValue === null) {
+            setOnboardingAnswers(emptyOnboardingAnswers);
+            setOnboardingCompleted(false);
+            setPaywallCompleted(false);
+            setSubscriptionTier(null);
+            setSubscriptionAccess(null);
+          } else {
+            const parsedValue: unknown = JSON.parse(storedValue);
+            if (!isSavedOnboarding(parsedValue)) {
+              throw new Error("Saved onboarding data has an unexpected format.");
+            }
+            const storedTier = isSubscriptionTier(parsedValue.tier)
+              ? parsedValue.tier
+              : null;
+            const storedAccess = isSubscriptionAccess(parsedValue.subscriptionAccess)
+              ? parsedValue.subscriptionAccess
+              : null;
+            const hasCompletedPaywall =
+              parsedValue.paywallCompleted === true &&
+              storedTier !== null &&
+              (storedTier === "free"
+                ? storedAccess === null || storedAccess === "free"
+                : storedAccess === "entitled" ||
+                  (__DEV__ && storedAccess === "preview"));
+            setOnboardingAnswers(parsedValue);
+            setOnboardingCompleted(parsedValue.completed);
+            setPaywallCompleted(hasCompletedPaywall);
+            setSubscriptionTier(hasCompletedPaywall ? storedTier : null);
+            setSubscriptionAccess(
+              hasCompletedPaywall
+                ? storedTier === "free"
+                  ? "free"
+                  : storedAccess ?? "preview"
+                : null,
+            );
           }
-          const storedTier = isSubscriptionTier(parsedValue.tier)
-            ? parsedValue.tier
-            : null;
-          const storedAccess = isSubscriptionAccess(parsedValue.subscriptionAccess)
-            ? parsedValue.subscriptionAccess
-            : null;
-          const hasCompletedPaywall =
-            parsedValue.paywallCompleted === true &&
-            storedTier !== null &&
-            (storedTier === "free"
-              ? storedAccess === null || storedAccess === "free"
-              : storedAccess === "entitled" ||
-                (__DEV__ && storedAccess === "preview"));
-          setOnboardingAnswers(
-            DEV_ALWAYS_REQUIRE_LOGIN_INFO ? emptyOnboardingAnswers : parsedValue,
-          );
-          setOnboardingCompleted(
-            !DEV_ALWAYS_REQUIRE_LOGIN_INFO && parsedValue.completed,
-          );
-          setPaywallCompleted(hasCompletedPaywall);
-          setSubscriptionTier(hasCompletedPaywall ? storedTier : null);
-          setSubscriptionAccess(
-            hasCompletedPaywall
-              ? storedTier === "free"
-                ? "free"
-                : storedAccess ?? "preview"
-              : null,
-          );
         }
         setStorageState("ready");
       } catch {
@@ -1257,6 +1263,11 @@ export default function App() {
       <Onboarding
         initialAnswers={onboardingAnswers}
         onFinish={finishOnboarding}
+        onBackToPaywall={(answers) => {
+          setOnboardingAnswers(answers);
+          setPaywallMessage("");
+          setPaywallCompleted(false);
+        }}
       />
     );
   }
@@ -1273,9 +1284,11 @@ export default function App() {
 function Onboarding({
   initialAnswers,
   onFinish,
+  onBackToPaywall,
 }: {
   initialAnswers: OnboardingAnswers;
   onFinish: (answers: OnboardingAnswers) => Promise<void>;
+  onBackToPaywall: (answers: OnboardingAnswers) => void;
 }) {
   const [step, setStep] = useState(0);
   const [answers, setAnswers] = useState<OnboardingAnswers>(initialAnswers);
@@ -1473,14 +1486,20 @@ function Onboarding({
               <View style={styles.onboardingButtons}>
                 <Pressable
                   accessibilityRole="button"
-                  disabled={step === 0 || saving}
-                  onPress={() => setStep((current) => current - 1)}
+                  disabled={saving}
+                  onPress={() =>
+                    step === 0
+                      ? onBackToPaywall(answers)
+                      : setStep((current) => current - 1)
+                  }
                   style={[
                     styles.onboardingBackButton,
-                    (step === 0 || saving) && styles.onboardingBackDisabled,
+                    saving && styles.onboardingBackDisabled,
                   ]}
                 >
-                  <Text style={styles.onboardingBackText}>Back</Text>
+                  <Text style={styles.onboardingBackText}>
+                    {step === 0 ? "Back to plans" : "Back"}
+                  </Text>
                 </Pressable>
                 {step < 3 ? (
                   <Pressable
