@@ -259,7 +259,7 @@ export async function searchSalvageYards(
               "Content-Type": "application/json",
               "X-Goog-Api-Key": apiKey,
               "X-Goog-FieldMask":
-                "places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.types,places.primaryType,nextPageToken",
+                "places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.internationalPhoneNumber,places.types,places.primaryType,nextPageToken",
             },
             body: JSON.stringify({
               textQuery,
@@ -349,6 +349,17 @@ export async function searchSalvageYards(
           : [];
         const primaryType =
           typeof record.primaryType === "string" ? record.primaryType : undefined;
+        const nationalPhoneNumber =
+          typeof record.nationalPhoneNumber === "string" &&
+          record.nationalPhoneNumber.trim()
+            ? record.nationalPhoneNumber.trim()
+            : undefined;
+        const internationalPhoneNumber =
+          typeof record.internationalPhoneNumber === "string" &&
+          record.internationalPhoneNumber.trim()
+            ? record.internationalPhoneNumber.trim()
+            : undefined;
+        const phoneNumber = nationalPhoneNumber ?? internationalPhoneNumber;
         return [
           {
             id: record.id,
@@ -366,9 +377,7 @@ export async function searchSalvageYards(
             ),
             distanceSource: "straight_line",
             coordinates: placeCoordinates as Coordinates,
-            ...(typeof record.nationalPhoneNumber === "string"
-              ? { phoneNumber: record.nationalPhoneNumber }
-              : {}),
+            ...(phoneNumber ? { phoneNumber } : {}),
             ...(placeTypes.length > 0 ? { types: placeTypes } : {}),
             ...(primaryType ? { primaryType } : {}),
           },

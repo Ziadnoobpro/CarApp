@@ -552,6 +552,10 @@ function buildYardRequestMessage(
     .join(" ");
 }
 
+function normalizePhoneNumber(phoneNumber: string) {
+  return phoneNumber.replace(/[^\d+]/g, "");
+}
+
 function isLoggedYardQuote(value: unknown): value is LoggedYardQuote {
   if (!value || typeof value !== "object") return false;
   const quote = value as Record<string, unknown>;
@@ -637,12 +641,14 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
 
 function SalvageYardsSection({
   onMessageYard,
+  onCallYard,
   result,
   isLoading,
   selectedRadiusKm,
   onSelectRadiusKm,
 }: {
   onMessageYard: (yard: SalvageYard) => void;
+  onCallYard: (yard: SalvageYard) => void;
   result: SalvageYardSearchResult | null;
   isLoading: boolean;
   selectedRadiusKm: number | null;
@@ -763,39 +769,64 @@ function SalvageYardsSection({
                 : result?.message ?? "Nearby yard results will appear here."}
       </Text>
       {selectedRadiusKm !== null
-        ? filteredYards.slice(0, visibleYardCount).map((yard) => (
-            <View key={yard.id} style={styles.nearbyYardCard}>
-              <View style={styles.nearbyYardTop}>
-                <Text style={styles.nearbyYardName}>{yard.name}</Text>
-                {result?.source === "google_places" ? (
-                  <Text style={styles.nearbyYardDistance}>
-                    {yard.distanceKm.toFixed(1)} km
-                    {yard.distanceSource === "straight_line" ? " straight-line" : ""}
-                  </Text>
-                ) : null}
-              </View>
-              <View style={styles.yardCategoryRow}>
-                <Text
-                  style={[
-                    styles.yardCategoryBadge,
-                    yardFilter === "new" && styles.yardCategoryBadgeNew,
-                  ]}
-                >
-                  {yardFilter === "used" ? "Used parts" : "New / Retail"}
+        ? filteredYards.slice(0, visibleYardCount).map((yard) => {
+            const phoneNumber =
+              result?.source === "google_places"
+                ? yard.phoneNumber?.trim()
+                : undefined;
+            return (
+              <View key={yard.id} style={styles.nearbyYardCard}>
+                <View style={styles.nearbyYardTop}>
+                  <Text style={styles.nearbyYardName}>{yard.name}</Text>
+                  {result?.source === "google_places" ? (
+                    <Text style={styles.nearbyYardDistance}>
+                      {yard.distanceKm.toFixed(1)} km
+                      {yard.distanceSource === "straight_line" ? " straight-line" : ""}
+                    </Text>
+                  ) : null}
+                </View>
+                <Text style={styles.nearbyYardAddress}>{yard.address}</Text>
+                <Text style={styles.nearbyYardPhone}>
+                  {phoneNumber ? `Phone: ${phoneNumber}` : "Phone not listed"}
                 </Text>
+                <View style={styles.yardCategoryRow}>
+                  <Text
+                    style={[
+                      styles.yardCategoryBadge,
+                      yardFilter === "new" && styles.yardCategoryBadgeNew,
+                    ]}
+                  >
+                    {yardFilter === "used" ? "Used parts" : "New / Retail"}
+                  </Text>
+                </View>
+                <View style={styles.yardActions}>
+                  {phoneNumber ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => onCallYard(yard)}
+                      style={({ pressed }) => [
+                        styles.callYardButton,
+                        pressed && styles.buttonPressed,
+                      ]}
+                    >
+                      <Text style={styles.callYardButtonText}>Call</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => onMessageYard(yard)}
+                    style={({ pressed }) => [
+                      styles.messageYardButton,
+                      styles.messageYardButtonInRow,
+                      pressed && styles.buttonPressed,
+                    ]}
+                  >
+                    <Text style={styles.messageYardButtonText}>Message yard</Text>
+                  </Pressable>
+                </View>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => onMessageYard(yard)}
-                style={({ pressed }) => [
-                  styles.messageYardButton,
-                  pressed && styles.buttonPressed,
-                ]}
-              >
-                <Text style={styles.messageYardButtonText}>Message yard</Text>
-              </Pressable>
-            </View>
-          ))
+            );
+          })
         : null}
       {selectedRadiusKm !== null &&
       !isLoading &&
@@ -895,21 +926,23 @@ function YardChatScreen({
             <Text style={styles.chatYardName}>{part.yard}</Text>
             <View style={styles.chatHeaderActions}>
               <Text style={styles.chatDemoPhone}>
-                {part.demoPhone ? `Phone: ${part.demoPhone}` : "No phone number listed"}
+                {part.demoPhone ? `Phone: ${part.demoPhone}` : "Phone not listed"}
               </Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={onCall}
-                style={styles.chatCallButton}
-              >
-                <Text style={styles.chatCallButtonText}>Call yard</Text>
-              </Pressable>
+              {part.demoPhone ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={onCall}
+                  style={styles.chatCallButton}
+                >
+                  <Text style={styles.chatCallButtonText}>Call yard</Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
 
           <View style={styles.chatDemoNotice}>
             <Text style={styles.chatDemoNoticeText}>
-              Yard listings and phone numbers are fictional demo data.{" "}
+              This yard conversation is a demo. Any displayed phone number comes from Google Places.{" "}
               {smsWebhookConfigured
                 ? "The configured webhook receives your VIN, part, and messages."
                 : smsEnabled
@@ -2039,7 +2072,10 @@ function MainApp({
       yardId: yard.id,
       name: (matchingPart?.name ?? requestedPart) || "Part inquiry",
       yard: yard.name,
-      demoPhone: yard.phoneNumber ?? "",
+      demoPhone:
+        salvageYardSearch?.source === "google_places"
+          ? yard.phoneNumber ?? ""
+          : "",
       distanceKm: yard.distanceKm,
       priceCad: matchingPart?.priceCad ?? 0,
       condition: matchingPart?.condition ?? "Not specified",
@@ -2106,12 +2142,14 @@ function MainApp({
     }
   }
 
-  async function callYard(listing: AvailablePart) {
-    const phoneNumber = listing.demoPhone.replace(/[^\d+]/g, "");
+  async function callYard(yardName: string, rawPhoneNumber?: string) {
+    const phoneNumber = rawPhoneNumber
+      ? normalizePhoneNumber(rawPhoneNumber)
+      : "";
     if (!phoneNumber) {
       Alert.alert(
         "No phone number listed",
-        `Google Places did not provide a phone number for ${listing.yard}.`,
+        `Google Places did not provide a phone number for ${yardName}.`,
       );
       return;
     }
@@ -2120,7 +2158,7 @@ function MainApp({
     } catch {
       Alert.alert(
         "Unable to open the phone app",
-        `We couldn't open a call to ${listing.yard}. The displayed number is for demo use only.`,
+        `We couldn't open a call to ${yardName}.`,
       );
     }
   }
@@ -2572,6 +2610,9 @@ function MainApp({
                     <SalvageYardsSection
                       isLoading={isSearchingSalvageYards}
                       onMessageYard={openYardChat}
+                      onCallYard={(yard) =>
+                        void callYard(yard.name, yard.phoneNumber)
+                      }
                       onSelectRadiusKm={selectYardRadius}
                       result={salvageYardSearch}
                       selectedRadiusKm={selectedYardRadiusKm}
@@ -2823,7 +2864,9 @@ function MainApp({
               details,
             )}
             onClose={() => setActiveChatPart(null)}
-            onCall={() => void callYard(activeChatPart)}
+            onCall={() =>
+              void callYard(activeChatPart.yard, activeChatPart.demoPhone)
+            }
             onRetry={() => retryYardSms(activeChatPart)}
             onSend={(message) => sendYardMessage(activeChatPart, message)}
             part={activeChatPart}
@@ -3379,6 +3422,8 @@ const styles = StyleSheet.create({
   },
   nearbyYardName: { color: colors.ink, fontSize: 11, fontWeight: "800", flex: 1, paddingRight: 8 },
   nearbyYardDistance: { color: colors.green, fontSize: 10, fontWeight: "900" },
+  nearbyYardAddress: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 4 },
+  nearbyYardPhone: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 2 },
   yardCategoryRow: { marginTop: 5 },
   yardCategoryBadge: {
     alignSelf: "flex-start",
@@ -3514,6 +3559,20 @@ const styles = StyleSheet.create({
     marginTop: 11,
   },
   messageYardButtonText: { color: colors.paper, fontSize: 11, fontWeight: "800" },
+  yardActions: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 11 },
+  messageYardButtonInRow: { flex: 1, marginTop: 0 },
+  callYardButton: {
+    minHeight: 40,
+    minWidth: 72,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.green,
+    backgroundColor: colors.surfaceRaised,
+    paddingHorizontal: 14,
+  },
+  callYardButtonText: { color: colors.green, fontSize: 11, fontWeight: "800" },
   quoteModalSafeArea: { flex: 1, backgroundColor: colors.paper },
   quoteModalHeader: {
     backgroundColor: colors.paper,
