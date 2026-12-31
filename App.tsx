@@ -3,8 +3,8 @@ import * as Location from "expo-location";
 import { purchaseSubscription, restoreSubscription } from "./revenueCat";
 import type { PaidSubscriptionTier } from "./revenueCat";
 import {
+  classifyYardSource,
   getKelownaFallbackYards,
-  isSalvageRelatedYard,
   searchSalvageYards,
 } from "./salvageYards";
 import type { SalvageYard, SalvageYardSearchResult } from "./salvageYards";
@@ -604,11 +604,11 @@ function SalvageYardsSection({
   onSelectRadiusKm: (radiusKm: number) => void;
 }) {
   const [radiusMenuOpen, setRadiusMenuOpen] = useState(false);
-  const [yardFilter, setYardFilter] = useState<"salvage" | "all">("salvage");
+  const [yardFilter, setYardFilter] = useState<"used" | "new">("used");
   const [visibleYardCount, setVisibleYardCount] = useState(8);
   const filteredYards =
     result?.yards.filter(
-      (yard) => yardFilter === "all" || isSalvageRelatedYard(yard),
+      (yard) => (yard.sourceCategory ?? classifyYardSource(yard)) === yardFilter,
     ) ?? [];
 
   useEffect(() => {
@@ -644,7 +644,7 @@ function SalvageYardsSection({
                 ? `Searching within ${selectedRadiusKm} km…`
                 : result?.source === "kelowna_fallback"
                   ? "Example listings · location/radius not verified"
-                  : `${filteredYards.length} ${yardFilter === "salvage" ? "yards" : "shops"} within ${selectedRadiusKm} km`}
+                  : `${filteredYards.length} ${yardFilter === "used" ? "used-part yards" : "new / retail shops"} within ${selectedRadiusKm} km`}
             </Text>
             {result?.source === "google_places" && filteredYards.length > 0 ? (
               <Pressable
@@ -661,8 +661,8 @@ function SalvageYardsSection({
           </View>
           <View style={styles.yardFilterRow}>
             {([
-              ["salvage", "Salvage yards"],
-              ["all", "All auto parts"],
+              ["used", "Used (Salvage)"],
+              ["new", "New & Retail"],
             ] as const).map(([filter, label]) => (
               <Pressable
                 accessibilityRole="button"
@@ -723,7 +723,11 @@ function SalvageYardsSection({
             ? "Checking location and searching nearby yards…"
             : result?.source === "kelowna_fallback"
               ? "Example yards only; results are not matched to your location or radius."
-              : result?.message ?? "Nearby yard results will appear here."}
+              : result?.yards.length && filteredYards.length === 0
+                ? yardFilter === "used"
+                  ? "No used/salvage matches found. Try New & Retail."
+                  : "No new/retail matches found. Try Used (Salvage)."
+                : result?.message ?? "Nearby yard results will appear here."}
       </Text>
       {selectedRadiusKm !== null
         ? filteredYards.slice(0, visibleYardCount).map((yard) => (
@@ -736,6 +740,16 @@ function SalvageYardsSection({
                     {yard.distanceSource === "straight_line" ? " straight-line" : ""}
                   </Text>
                 ) : null}
+              </View>
+              <View style={styles.yardCategoryRow}>
+                <Text
+                  style={[
+                    styles.yardCategoryBadge,
+                    yardFilter === "new" && styles.yardCategoryBadgeNew,
+                  ]}
+                >
+                  {yardFilter === "used" ? "Used parts" : "New / Retail"}
+                </Text>
               </View>
               <Pressable
                 accessibilityRole="button"
@@ -3237,6 +3251,22 @@ const styles = StyleSheet.create({
   },
   nearbyYardName: { color: colors.ink, fontSize: 11, fontWeight: "800", flex: 1, paddingRight: 8 },
   nearbyYardDistance: { color: colors.green, fontSize: 10, fontWeight: "900" },
+  yardCategoryRow: { marginTop: 5 },
+  yardCategoryBadge: {
+    alignSelf: "flex-start",
+    borderRadius: 8,
+    backgroundColor: colors.greenPale,
+    color: colors.green,
+    fontSize: 8,
+    fontWeight: "800",
+    overflow: "hidden",
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+  },
+  yardCategoryBadgeNew: {
+    backgroundColor: "#EEF1F3",
+    color: colors.inkSoft,
+  },
   nearbyYardDisclaimer: { color: colors.muted, fontSize: 8, lineHeight: 12, marginTop: 3 },
   availablePartsHeading: {
     flexDirection: "row",

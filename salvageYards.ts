@@ -3,6 +3,7 @@ export type SalvageYard = {
   name: string;
   address: string;
   distanceKm: number;
+  sourceCategory?: "used" | "new" | "other";
   distanceSource?: "driving_route" | "straight_line";
   phoneNumber?: string;
   types?: string[];
@@ -32,22 +33,25 @@ const kelownaFallbackYards: SalvageYard[] = [
     name: "Okanagan Auto Recycling (example)",
     address: "Kelowna, BC",
     distanceKm: 4.2,
+    sourceCategory: "used",
   },
   {
     id: "kelowna-fallback-yard-2",
     name: "Central Valley Auto Wreckers (example)",
     address: "Kelowna, BC",
     distanceKm: 11.6,
+    sourceCategory: "used",
   },
   {
     id: "kelowna-fallback-yard-3",
     name: "Lake Country Salvage (example)",
     address: "Kelowna, BC",
     distanceKm: 19.8,
+    sourceCategory: "used",
   },
 ];
 
-const salvageRelatedPatterns = [
+const usedBusinessPatterns = [
   /\bsalvage\b/,
   /\brecycl(?:er|ers|ing)\b/,
   /\bwreck(?:er|ers|ing)?\b/,
@@ -58,16 +62,74 @@ const salvageRelatedPatterns = [
   /\bjunkyards?\b/,
 ];
 
-export function isSalvageRelatedYard(yard: SalvageYard) {
+const retailBusinessPatterns = [
+  /\bauto\s+parts\b/,
+  /\bparts?\s+stores?\b/,
+  /\bnapa\b/,
+  /\blordco\b/,
+  /\bautozone\b/,
+  /\bo\s+reilly\b/,
+  /\bpartsource\b/,
+  /\bauto\s+parts\s+store\b/,
+];
+
+type YardSourceSignals = {
+  name: string;
+  types?: string[];
+  primaryType?: string;
+  sourceQueries?: string[];
+};
+
+function normalizeYardSignals(values: string[]) {
+  return values
+    .join(" ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+export function classifyYardSource(
+  yard: YardSourceSignals,
+): "used" | "new" | "other" {
   const searchableText = [
     yard.name,
     ...(yard.types ?? []),
     yard.primaryType ?? "",
-  ]
-    .join(" ")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ");
-  return salvageRelatedPatterns.some((pattern) => pattern.test(searchableText));
+  ];
+  const normalizedBusinessSignals = normalizeYardSignals(searchableText);
+  if (usedBusinessPatterns.some((pattern) => pattern.test(normalizedBusinessSignals))) {
+    return "used";
+  }
+  if (retailBusinessPatterns.some((pattern) => pattern.test(normalizedBusinessSignals))) {
+    return "new";
+  }
+
+  const normalizedTypeSignals = normalizeYardSignals([
+    ...(yard.types ?? []),
+    yard.primaryType ?? "",
+  ]);
+  const unrelatedBusinessPatterns = [
+    /\bauto\s+repair\b/,
+    /\bcar\s+repair\b/,
+    /\bauto\s+body\b/,
+    /\bcar\s+dealer\b/,
+    /\bcar\s+dealership\b/,
+    /\bgas\s+station\b/,
+    /\bcar\s+wash\b/,
+    /\btire\s+shop\b/,
+  ];
+  if (unrelatedBusinessPatterns.some((pattern) => pattern.test(normalizedTypeSignals))) {
+    return "other";
+  }
+
+  const normalizedQueries = normalizeYardSignals(yard.sourceQueries ?? []);
+  if (/\b(?:salvage\s+yard|auto\s+recycler|used\s+auto\s+parts)\b/.test(normalizedQueries)) {
+    return "other";
+  }
+  if (/\bauto\s+parts\s+store\b/.test(normalizedQueries) || /\bauto\s+parts\b/.test(normalizedQueries)) {
+    return "new";
+  }
+  return "used";
 }
 
 function distanceInKm(from: Coordinates, to: Coordinates) {
@@ -180,7 +242,10 @@ export async function searchSalvageYards(
         .replace(/\s+/g, " ")
         .trim(),
     ];
-    const placesById = new Map<string, unknown>();
+    const placesById = new Map<
+      string,
+      { place: unknown; sourceQueries: string[] }
+    >();
     let successfulPages = 0;
 
     for (const textQuery of queries) {
@@ -226,8 +291,13 @@ export async function searchSalvageYards(
         for (const place of pagePlaces) {
           if (!place || typeof place !== "object") continue;
           const placeId = (place as Record<string, unknown>).id;
-          if (typeof placeId === "string" && !placesById.has(placeId)) {
-            placesById.set(placeId, place);
+          if (typeof placeId === "string") {
+            const existingPlace = placesById.get(placeId);
+            if (existingPlace) {
+              existingPlace.sourceQueries.push(textQuery);
+            } else {
+              placesById.set(placeId, { place, sourceQueries: [textQuery] });
+            }
           }
         }
 
@@ -247,51 +317,62 @@ export async function searchSalvageYards(
     }
 
     const placeCandidates = Array.from(placesById.values()).flatMap(
-      (place: unknown): (SalvageYard & { coordinates: Coordinates })[] => {
-      if (!place || typeof place !== "object") return [];
-      const record = place as Record<string, unknown>;
-      const displayName = record.displayName;
-      const location = record.location;
-      if (
-        typeof record.id !== "string" ||
-        !displayName ||
-        typeof displayName !== "object" ||
-        typeof (displayName as Record<string, unknown>).text !== "string" ||
-        !record.formattedAddress ||
-        typeof record.formattedAddress !== "string" ||
-        !location ||
-        typeof location !== "object"
-      ) {
-        return [];
-      }
+      ({ place, sourceQueries }): (SalvageYard & { coordinates: Coordinates })[] => {
+        if (!place || typeof place !== "object") return [];
+        const record = place as Record<string, unknown>;
+        const displayName = record.displayName;
+        const location = record.location;
+        if (
+          typeof record.id !== "string" ||
+          !displayName ||
+          typeof displayName !== "object" ||
+          typeof (displayName as Record<string, unknown>).text !== "string" ||
+          !record.formattedAddress ||
+          typeof record.formattedAddress !== "string" ||
+          !location ||
+          typeof location !== "object"
+        ) {
+          return [];
+        }
 
-      const placeCoordinates = location as Record<string, unknown>;
-      if (
-        typeof placeCoordinates.latitude !== "number" ||
-        typeof placeCoordinates.longitude !== "number"
-      ) {
-        return [];
-      }
+        const placeCoordinates = location as Record<string, unknown>;
+        if (
+          typeof placeCoordinates.latitude !== "number" ||
+          typeof placeCoordinates.longitude !== "number"
+        ) {
+          return [];
+        }
 
-      return [
-        {
-          id: record.id,
-          name: (displayName as { text: string }).text,
-          address: record.formattedAddress,
-          distanceKm: distanceInKm(coordinates, placeCoordinates as Coordinates),
-          distanceSource: "straight_line",
-          coordinates: placeCoordinates as Coordinates,
-          ...(typeof record.nationalPhoneNumber === "string"
-            ? { phoneNumber: record.nationalPhoneNumber }
-            : {}),
-          ...(Array.isArray(record.types)
-            ? { types: record.types.filter((type): type is string => typeof type === "string") }
-            : {}),
-          ...(typeof record.primaryType === "string"
-            ? { primaryType: record.primaryType }
-            : {}),
-        },
-      ];
+        const name = (displayName as { text: string }).text;
+        const placeTypes = Array.isArray(record.types)
+          ? record.types.filter((type): type is string => typeof type === "string")
+          : [];
+        const primaryType =
+          typeof record.primaryType === "string" ? record.primaryType : undefined;
+        return [
+          {
+            id: record.id,
+            name,
+            address: record.formattedAddress,
+            sourceCategory: classifyYardSource({
+              name,
+              types: placeTypes,
+              primaryType,
+              sourceQueries,
+            }),
+            distanceKm: distanceInKm(
+              coordinates,
+              placeCoordinates as Coordinates,
+            ),
+            distanceSource: "straight_line",
+            coordinates: placeCoordinates as Coordinates,
+            ...(typeof record.nationalPhoneNumber === "string"
+              ? { phoneNumber: record.nationalPhoneNumber }
+              : {}),
+            ...(placeTypes.length > 0 ? { types: placeTypes } : {}),
+            ...(primaryType ? { primaryType } : {}),
+          },
+        ];
       },
     );
 
@@ -319,7 +400,9 @@ export async function searchSalvageYards(
           name: yard.name,
           address: yard.address,
           distanceKm,
-          distanceSource: drivingDistanceKm === null ? "straight_line" as const : "driving_route" as const,
+          sourceCategory: yard.sourceCategory,
+          distanceSource:
+            drivingDistanceKm === null ? "straight_line" as const : "driving_route" as const,
           ...(yard.phoneNumber ? { phoneNumber: yard.phoneNumber } : {}),
           ...(yard.types ? { types: yard.types } : {}),
           ...(yard.primaryType ? { primaryType: yard.primaryType } : {}),
