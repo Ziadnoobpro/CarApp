@@ -138,6 +138,18 @@ type AvailablePart = {
   status: PartsAvailability;
 };
 
+type LoggedYardQuote = {
+  yardId: string;
+  yardName: string;
+  sourceCategory: "used" | "new";
+  distanceKm: number;
+  distanceSource?: "driving_route" | "straight_line";
+  priceCents: number;
+  vin: string;
+  partName: string;
+  updatedAt: string;
+};
+
 type YardChatStatus = "bot" | "connecting_sms" | "live_agent" | "no_reply";
 
 type YardChatMessage = {
@@ -164,20 +176,6 @@ type YardSmsWebhookResponse =
 type YardSmsResult =
   | { status: "unconfigured" }
   | YardSmsWebhookResponse;
-
-type YardBroadcastStatus =
-  | "sending"
-  | "accepted"
-  | "replied"
-  | "manual"
-  | "manual_opened"
-  | "failed";
-
-type YardBroadcastUpdate = {
-  status: YardBroadcastStatus;
-  detail: string;
-  reply?: string;
-};
 
 // Expo public environment variables are bundled into the app; keep secrets on the server.
 const YARD_SMS_WEBHOOK_URL = process.env.EXPO_PUBLIC_YARD_SMS_WEBHOOK_URL?.trim() ?? "";
@@ -281,6 +279,7 @@ const availableParts: AvailablePart[] = [
 ];
 
 const ONBOARDING_STORAGE_KEY = "partscout:onboarding:v1";
+const YARD_QUOTES_STORAGE_KEY = "partscout:yard-quotes:v1";
 const referralOptions = ["TikTok", "Instagram", "Friend", "Google/App Store", "Other"];
 const interestOptions = [
   "Repairing after a crash",
@@ -543,6 +542,42 @@ function buildYardRequestMessage(
     .join(" ");
 }
 
+function isLoggedYardQuote(value: unknown): value is LoggedYardQuote {
+  if (!value || typeof value !== "object") return false;
+  const quote = value as Record<string, unknown>;
+  return (
+    typeof quote.yardId === "string" &&
+    typeof quote.yardName === "string" &&
+    (quote.sourceCategory === "used" || quote.sourceCategory === "new") &&
+    typeof quote.distanceKm === "number" &&
+    Number.isFinite(quote.distanceKm) &&
+    typeof quote.priceCents === "number" &&
+    Number.isInteger(quote.priceCents) &&
+    quote.priceCents > 0 &&
+    typeof quote.vin === "string" &&
+    typeof quote.partName === "string" &&
+    typeof quote.updatedAt === "string" &&
+    (quote.distanceSource === undefined ||
+      quote.distanceSource === "driving_route" ||
+      quote.distanceSource === "straight_line")
+  );
+}
+
+function parseYardQuotePriceCents(input: string): number | null {
+  const normalizedPrice = input.trim().replace(/[$,\s]/g, "");
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalizedPrice)) return null;
+  const priceCents = Math.round(Number(normalizedPrice) * 100);
+  return Number.isSafeInteger(priceCents) && priceCents > 0 ? priceCents : null;
+}
+
+function sortLoggedYardQuotes(quotes: LoggedYardQuote[]) {
+  return [...quotes].sort((left, right) => left.priceCents - right.priceCents);
+}
+
+function getLowestLoggedQuoteCents(quotes: LoggedYardQuote[]) {
+  return quotes.length > 0 ? Math.min(...quotes.map((quote) => quote.priceCents)) : null;
+}
+
 function InfoNote({ children }: { children: string }) {
   return (
     <View style={styles.infoNote}>
@@ -590,14 +625,12 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
 
 function SalvageYardsSection({
   onMessageYard,
-  onMessageAll,
   result,
   isLoading,
   selectedRadiusKm,
   onSelectRadiusKm,
 }: {
   onMessageYard: (yard: SalvageYard) => void;
-  onMessageAll: (yards: SalvageYard[]) => void;
   result: SalvageYardSearchResult | null;
   isLoading: boolean;
   selectedRadiusKm: number | null;
@@ -646,18 +679,6 @@ function SalvageYardsSection({
                   ? "Example listings · location/radius not verified"
                   : `${filteredYards.length} ${yardFilter === "used" ? "used-part yards" : "new / retail shops"} within ${selectedRadiusKm} km`}
             </Text>
-            {result?.source === "google_places" && filteredYards.length > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => onMessageAll(filteredYards.slice(0, 5))}
-                style={({ pressed }) => [
-                  styles.messageAllButton,
-                  pressed && styles.buttonPressed,
-                ]}
-              >
-                <Text style={styles.messageAllButtonText}>Message all top 5</Text>
-              </Pressable>
-            ) : null}
           </View>
           <View style={styles.yardFilterRow}>
             {([
@@ -1737,15 +1758,13 @@ function MainApp({
   const [yardChatStatuses, setYardChatStatuses] = useState<
     Record<string, YardChatStatus>
   >({});
-  const [broadcastModalVisible, setBroadcastModalVisible] = useState(false);
-  const [broadcastTargets, setBroadcastTargets] = useState<SalvageYard[]>([]);
-  const [broadcastPart, setBroadcastPart] = useState("");
-  const [broadcastOtherPart, setBroadcastOtherPart] = useState("");
-  const [broadcastMessage, setBroadcastMessage] = useState("");
-  const [broadcastSubmitted, setBroadcastSubmitted] = useState(false);
-  const [broadcastStatuses, setBroadcastStatuses] = useState<
-    Record<string, YardBroadcastUpdate>
-  >({});
+  const [loggedYardQuotes, setLoggedYardQuotes] = useState<LoggedYardQuote[]>([]);
+  const [isLoadingYardQuotes, setIsLoadingYardQuotes] = useState(true);
+  const [quoteStorageError, setQuoteStorageError] = useState("");
+  const [quoteEntryYard, setQuoteEntryYard] = useState<SalvageYard | null>(null);
+  const [quotePriceInput, setQuotePriceInput] = useState("");
+  const [quoteEntryError, setQuoteEntryError] = useState("");
+  const [isSavingYardQuote, setIsSavingYardQuote] = useState(false);
   const vinRef = useRef(vin);
   const decodeRequestId = useRef(0);
   const yardSearchRequestId = useRef(0);
@@ -1765,6 +1784,20 @@ function MainApp({
   const vehicleIsComplete = vinIsValid && decodedVehicle?.vin === vin;
   const partIsComplete = part.length > 0 && (part !== "Other" || otherPart.trim().length > 0);
   const requestedPart = part === "Other" ? otherPart.trim() : part;
+  const quoteVin = decodedVehicle?.vin ?? vin;
+  const quoteStorageKey =
+    quoteVin && requestedPart
+      ? `${YARD_QUOTES_STORAGE_KEY}:${encodeURIComponent(quoteVin)}:${encodeURIComponent(requestedPart.toLowerCase())}`
+      : null;
+  const sortedLoggedYardQuotes = sortLoggedYardQuotes(loggedYardQuotes);
+  const lowestLoggedQuoteCents =
+    getLowestLoggedQuoteCents(sortedLoggedYardQuotes);
+  const lowestLoggedQuoteCount =
+    lowestLoggedQuoteCents === null
+      ? 0
+      : sortedLoggedYardQuotes.filter(
+          (quote) => quote.priceCents === lowestLoggedQuoteCents,
+        ).length;
   const selectedPartStatusStyles = selectedPartListing
     ? {
         "In Stock": { badge: styles.partStatusInStock, text: styles.partStatusTextInStock },
@@ -1782,6 +1815,52 @@ function MainApp({
     },
     [],
   );
+
+  useEffect(() => {
+    if (step !== 4 || !quoteStorageKey) return;
+    const storageKey = quoteStorageKey;
+    let cancelled = false;
+    setIsLoadingYardQuotes(true);
+    setQuoteStorageError("");
+    setLoggedYardQuotes([]);
+
+    async function loadQuotes() {
+      try {
+        const storedValue = await AsyncStorage.getItem(storageKey);
+        if (cancelled) return;
+        if (!storedValue) {
+          setLoggedYardQuotes([]);
+          return;
+        }
+        const parsedValue: unknown = JSON.parse(storedValue);
+        if (!Array.isArray(parsedValue)) {
+          throw new Error("Saved quote data is not a list.");
+        }
+        setLoggedYardQuotes(
+          parsedValue.filter(
+            (quote): quote is LoggedYardQuote =>
+              isLoggedYardQuote(quote) &&
+              quote.vin === quoteVin &&
+              quote.partName === requestedPart,
+          ),
+        );
+      } catch {
+        if (!cancelled) {
+          setLoggedYardQuotes([]);
+          setQuoteStorageError(
+            "Saved quotes could not be loaded. You can still add quotes for this request.",
+          );
+        }
+      } finally {
+        if (!cancelled) setIsLoadingYardQuotes(false);
+      }
+    }
+
+    void loadQuotes();
+    return () => {
+      cancelled = true;
+    };
+  }, [step, quoteStorageKey, quoteVin, requestedPart]);
 
   function appendYardMessage(
     partId: string,
@@ -1856,120 +1935,65 @@ function MainApp({
     });
   }
 
-  function openYardBroadcast(yards: SalvageYard[]) {
-    setBroadcastTargets(yards.slice(0, 5));
-    setBroadcastPart(part === "Other" ? "Other" : requestedPart);
-    setBroadcastOtherPart(part === "Other" ? otherPart : "");
-    setBroadcastMessage(
-      buildYardRequestMessage(
-        decodedVehicle?.year ?? year,
-        decodedVehicle?.make ?? make,
-        decodedVehicle?.model ?? model,
-        decodedVehicle?.vin ?? vin,
-        requestedPart,
-        details,
-      ),
+  function openQuoteEntry(yard: SalvageYard) {
+    if (yard.sourceCategory !== "used" && yard.sourceCategory !== "new") return;
+    const existingQuote = loggedYardQuotes.find((quote) => quote.yardId === yard.id);
+    setQuotePriceInput(
+      existingQuote ? (existingQuote.priceCents / 100).toFixed(2) : "",
     );
-    setBroadcastStatuses({});
-    setBroadcastSubmitted(false);
-    setBroadcastModalVisible(true);
+    setQuoteEntryError("");
+    setQuoteEntryYard(yard);
   }
 
-  function updateBroadcastYard(yardId: string, update: YardBroadcastUpdate) {
-    setBroadcastStatuses((current) => ({ ...current, [yardId]: update }));
-  }
-
-  async function submitYardBroadcast() {
-    const partName =
-      broadcastPart === "Other" ? broadcastOtherPart.trim() : broadcastPart.trim();
-    if (!partName || broadcastTargets.length === 0) return;
-
-    setBroadcastSubmitted(true);
-    const message = broadcastMessage.trim();
-
-    if (!smsWebhookConfigured) {
-      const hasPhone = (yard: SalvageYard) => Boolean(yard.phoneNumber?.trim());
-      setBroadcastStatuses(
-        Object.fromEntries(
-          broadcastTargets.map((yard) => [
-            yard.id,
-            {
-              status: "manual" as const,
-              detail: hasPhone(yard)
-                ? "Manual SMS required; no eligible SMS webhook dispatch is configured."
-                : "Manual contact required; no phone number is listed for this yard.",
-            },
-          ]),
-        ),
+  async function saveYardQuote() {
+    if (!quoteEntryYard || !quoteStorageKey || !quoteVin || !requestedPart) return;
+    const priceCents = parseYardQuotePriceCents(quotePriceInput);
+    if (priceCents === null) {
+      setQuoteEntryError(
+        "Enter a valid positive CAD amount, such as 180 or 180.00.",
       );
       return;
     }
-
-    setBroadcastStatuses(
-      Object.fromEntries(
-        broadcastTargets.map((yard) => [
-          yard.id,
-          { status: "sending" as const, detail: "Submitting request to the SMS webhook…" },
-        ]),
-      ),
-    );
-    await Promise.all(
-      broadcastTargets.map(async (yard) => {
-        const inquiry: YardSmsInquiry = {
-          vin: decodedVehicle?.vin ?? vin,
-          partName,
-          yardId: yard.id,
-          priceCad: 0,
-          distanceKm: yard.distanceKm,
-          message,
-        };
-        const response = await sendYardSmsInquiry(inquiry);
-        if (response.status === "live_agent") {
-          updateBroadcastYard(yard.id, {
-            status: "replied",
-            detail: "A reply was received through the configured webhook.",
-            reply: response.reply,
-          });
-        } else if (response.status === "connecting_sms") {
-          updateBroadcastYard(yard.id, {
-            status: "accepted",
-            detail: "Webhook acknowledged; delivery to the yard is not confirmed.",
-          });
-        } else if (response.status === "unconfigured") {
-          updateBroadcastYard(yard.id, {
-            status: "manual",
-            detail: yard.phoneNumber
-              ? "Manual SMS required; no webhook is configured."
-              : "Manual contact required; no phone number is listed for this yard.",
-          });
-        } else {
-          updateBroadcastYard(yard.id, {
-            status: "failed",
-            detail: "No webhook confirmation received. Use manual SMS if available.",
-          });
-        }
-      }),
-    );
-  }
-
-  async function openBroadcastSms(yard: SalvageYard) {
-    const phoneNumber = yard.phoneNumber?.replace(/[^\d+]/g, "");
-    if (!phoneNumber) {
-      Alert.alert("No phone number listed", `Google Places did not provide a number for ${yard.name}.`);
+    if (
+      quoteEntryYard.sourceCategory !== "used" &&
+      quoteEntryYard.sourceCategory !== "new"
+    ) {
+      setQuoteEntryError("This listing cannot be used for a verified yard quote.");
       return;
     }
-    const message = broadcastMessage.trim();
-    const separator = Platform.OS === "ios" ? "&" : "?";
+
+    const quote: LoggedYardQuote = {
+      yardId: quoteEntryYard.id,
+      yardName: quoteEntryYard.name,
+      sourceCategory: quoteEntryYard.sourceCategory,
+      distanceKm: quoteEntryYard.distanceKm,
+      distanceSource: quoteEntryYard.distanceSource,
+      priceCents,
+      vin: quoteVin,
+      partName: requestedPart,
+      updatedAt: new Date().toISOString(),
+    };
+    const updatedQuotes = [
+      ...loggedYardQuotes.filter((existing) => existing.yardId !== quote.yardId),
+      quote,
+    ];
+    setLoggedYardQuotes(updatedQuotes);
+    setIsSavingYardQuote(true);
+    setQuoteEntryError("");
     try {
-      await Linking.openURL(
-        `sms:${phoneNumber}${separator}body=${encodeURIComponent(message)}`,
+      await AsyncStorage.setItem(
+        quoteStorageKey,
+        JSON.stringify(updatedQuotes),
       );
-      updateBroadcastYard(yard.id, {
-        status: "manual_opened",
-        detail: "SMS composer opened; send it there to contact this yard.",
-      });
+      setQuoteStorageError("");
+      setQuoteEntryYard(null);
     } catch {
-      Alert.alert("Unable to open SMS", `Please contact ${yard.name} manually.`);
+      setQuoteEntryError(
+        "Quote added for this session, but device storage failed. It may not be available after closing the app.",
+      );
+      setQuoteStorageError("A quote is available for this session only; device storage failed.");
+    } finally {
+      setIsSavingYardQuote(false);
     }
   }
 
@@ -2433,7 +2457,6 @@ function MainApp({
                     <SalvageYardsSection
                       isLoading={isSearchingSalvageYards}
                       onMessageYard={openYardChat}
-                      onMessageAll={openYardBroadcast}
                       onSelectRadiusKm={selectYardRadius}
                       result={salvageYardSearch}
                       selectedRadiusKm={selectedYardRadiusKm}
@@ -2492,7 +2515,130 @@ function MainApp({
 
                 <View style={styles.quoteHeadingRow}>
                   <View>
-                    <Text style={styles.quoteHeading}>Sample yard quotes</Text>
+                    <Text style={styles.quoteHeading}>
+                      Log Quote / Price Comparison
+                    </Text>
+                    <Text style={styles.quoteSubheading}>
+                      Your reported prices · CAD · lowest first
+                    </Text>
+                  </View>
+                </View>
+                <InfoNote>
+                  Add prices you receive directly from a yard. Only your entered prices are
+                  compared; sample prices below are not included.
+                </InfoNote>
+                {salvageYardSearch?.source === "google_places" ? (
+                  salvageYardSearch.yards
+                    .filter(
+                      (yard) =>
+                        yard.sourceCategory === "used" ||
+                        yard.sourceCategory === "new",
+                    )
+                    .map((yard) => (
+                      <View key={yard.id} style={styles.quoteLogYardCard}>
+                        <View style={styles.quoteLogYardInfo}>
+                          <Text style={styles.quoteYard}>{yard.name}</Text>
+                          <Text style={styles.quoteDistance}>
+                            {yard.distanceKm.toFixed(1)} km away
+                            {yard.distanceSource === "straight_line"
+                              ? " · approximate"
+                              : " · driving"}
+                          </Text>
+                          <Text style={styles.quoteRetailCategory}>
+                            {yard.sourceCategory === "used"
+                              ? "Used parts"
+                              : "New / Retail"}
+                          </Text>
+                        </View>
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={isLoadingYardQuotes}
+                          onPress={() => openQuoteEntry(yard)}
+                          style={({ pressed }) => [
+                            styles.addQuoteButton,
+                            pressed && styles.buttonPressed,
+                            isLoadingYardQuotes && styles.buttonDisabled,
+                          ]}
+                        >
+                          <Text style={styles.addQuoteButtonText}>
+                            {loggedYardQuotes.some(
+                              (quote) => quote.yardId === yard.id,
+                            )
+                              ? "Update quote"
+                              : "Add quote"}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ))
+                ) : (
+                  <View style={styles.noPartsCard}>
+                    <Text style={styles.noPartsText}>
+                      Real nearby yard results are unavailable, so sample listings can’t be
+                      used for an actual quote.
+                    </Text>
+                  </View>
+                )}
+                {quoteStorageError ? (
+                  <Text style={styles.quoteStorageError}>{quoteStorageError}</Text>
+                ) : null}
+                <View style={styles.loggedQuotesList}>
+                  {isLoadingYardQuotes ? (
+                    <View style={styles.quoteLoadingRow}>
+                      <ActivityIndicator color={colors.green} size="small" />
+                      <Text style={styles.quoteStorageError}>Loading saved quotes…</Text>
+                    </View>
+                  ) : sortedLoggedYardQuotes.length === 0 ? (
+                    <View style={styles.noPartsCard}>
+                      <Text style={styles.noPartsText}>
+                        No actual quotes entered yet. Add a yard’s reported price to compare.
+                      </Text>
+                    </View>
+                  ) : (
+                    sortedLoggedYardQuotes.map((quote) => {
+                      const isLowest =
+                        quote.priceCents === lowestLoggedQuoteCents;
+                      return (
+                        <View
+                          key={`${quote.vin}-${quote.partName}-${quote.yardId}`}
+                          style={[
+                            styles.loggedQuoteCard,
+                            isLowest && styles.loggedQuoteCardLowest,
+                          ]}
+                        >
+                          <View style={styles.loggedQuoteTop}>
+                            <View style={styles.loggedQuoteYardInfo}>
+                              <Text style={styles.quoteYard}>{quote.yardName}</Text>
+                              <Text style={styles.quoteDistance}>
+                                {quote.distanceKm.toFixed(1)} km away
+                              </Text>
+                              <Text style={styles.quoteRetailCategory}>
+                                {quote.sourceCategory === "used"
+                                  ? "Used parts"
+                                  : "New / Retail"}
+                              </Text>
+                            </View>
+                            <Text style={styles.loggedQuotePrice}>
+                              {(quote.priceCents / 100).toLocaleString("en-CA", {
+                                style: "currency",
+                                currency: "CAD",
+                              })}
+                            </Text>
+                          </View>
+                          {isLowest ? (
+                            <Text style={styles.cheapestQuoteBadge}>
+                              Cheapest OEM Quote
+                              {lowestLoggedQuoteCount > 1 ? " · tied" : ""}
+                            </Text>
+                          ) : null}
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+
+                <View style={styles.quoteHeadingRow}>
+                  <View>
+                    <Text style={styles.quoteHeading}>Sample quote preview</Text>
                     <Text style={styles.quoteSubheading}>Illustrative prices, not live offers</Text>
                   </View>
                   <View style={styles.demoTag}>
@@ -2602,185 +2748,82 @@ function MainApp({
       </Modal>
       <Modal
         animationType="slide"
-        onRequestClose={() => setBroadcastModalVisible(false)}
-        visible={broadcastModalVisible}
+        onRequestClose={() => setQuoteEntryYard(null)}
+        visible={quoteEntryYard !== null}
       >
-        <SafeAreaView style={styles.broadcastSafeArea}>
-          <View style={styles.broadcastHeader}>
+        <SafeAreaView style={styles.quoteModalSafeArea}>
+          <View style={styles.quoteModalHeader}>
             <Pressable
               accessibilityRole="button"
-              onPress={() => setBroadcastModalVisible(false)}
-              style={styles.broadcastCloseButton}
+              onPress={() => setQuoteEntryYard(null)}
+              style={styles.quoteModalBackButton}
             >
-              <Text style={styles.broadcastCloseText}>‹  Back</Text>
+              <Text style={styles.quoteModalBackText}>‹  Back</Text>
             </Pressable>
-            <Text style={styles.broadcastTitle}>Message the closest yards</Text>
-            <Text style={styles.broadcastSubtitle}>
-              Review your VIN and part request before contacting up to five nearby businesses.
+            <Text style={styles.quoteModalTitle}>
+              {loggedYardQuotes.some(
+                (quote) => quote.yardId === quoteEntryYard?.id,
+              )
+                ? "Update yard quote"
+                : "Log a yard quote"}
             </Text>
+            <Text style={styles.quoteModalSubtitle}>Enter the price the yard gave you.</Text>
           </View>
-          <ScrollView
-            contentContainerStyle={styles.broadcastContent}
-            keyboardShouldPersistTaps="handled"
-          >
-            <View style={styles.broadcastRequestCard}>
-              <Text style={styles.eyebrow}>VEHICLE REQUEST</Text>
-              <Text style={styles.broadcastVin}>VIN {decodedVehicle?.vin ?? vin}</Text>
-              <Text style={styles.broadcastVehicle}>
-                {decodedVehicle?.year ?? year} {decodedVehicle?.make ?? make}{" "}
-                {decodedVehicle?.model ?? model}
-              </Text>
-            </View>
-            <Text style={styles.sectionLabel}>OEM part needed</Text>
-            <View style={styles.broadcastPartOptions}>
-              {parts.map((item) => (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: broadcastPart === item }}
-                  key={item}
-                  onPress={() => {
-                    setBroadcastPart(item);
-                    setBroadcastMessage(
-                      buildYardRequestMessage(
-                        decodedVehicle?.year ?? year,
-                        decodedVehicle?.make ?? make,
-                        decodedVehicle?.model ?? model,
-                        decodedVehicle?.vin ?? vin,
-                        item === "Other"
-                          ? broadcastOtherPart.trim() || "replacement part"
-                          : item,
-                        details,
-                      ),
-                    );
-                  }}
-                  style={[
-                    styles.yardFilterPill,
-                    broadcastPart === item && styles.yardFilterPillSelected,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.yardFilterText,
-                      broadcastPart === item && styles.yardFilterTextSelected,
-                    ]}
-                  >
-                    {item}
+          {quoteEntryYard ? (
+            <View style={styles.quoteModalContent}>
+              <View style={styles.quoteModalVehicleCard}>
+                <Text style={styles.eyebrow}>VEHICLE & PART</Text>
+                <Text style={styles.quoteModalVin}>VIN {quoteVin}</Text>
+                <Text style={styles.quoteModalVehicle}>
+                  {decodedVehicle?.year ?? year} {decodedVehicle?.make ?? make}{" "}
+                  {decodedVehicle?.model ?? model}
+                </Text>
+                <Text style={styles.quoteRetailCategory}>{requestedPart}</Text>
+              </View>
+              <View style={styles.quoteLogYardCard}>
+                <View style={styles.quoteLogYardInfo}>
+                  <Text style={styles.quoteYard}>{quoteEntryYard.name}</Text>
+                  <Text style={styles.quoteDistance}>
+                    {quoteEntryYard.distanceKm.toFixed(1)} km away
                   </Text>
-                </Pressable>
-              ))}
-            </View>
-            {broadcastPart === "Other" ? (
+                  <Text style={styles.quoteRetailCategory}>
+                    {quoteEntryYard.sourceCategory === "used"
+                      ? "Used parts"
+                      : "New / Retail"}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.fieldLabel}>Price quoted (CAD)</Text>
               <TextInput
-                accessibilityLabel="Other OEM part needed"
-                onChangeText={(value) => {
-                  setBroadcastOtherPart(value);
-                  if (value.trim()) {
-                    setBroadcastMessage(
-                      buildYardRequestMessage(
-                        decodedVehicle?.year ?? year,
-                        decodedVehicle?.make ?? make,
-                        decodedVehicle?.model ?? model,
-                        decodedVehicle?.vin ?? vin,
-                        value.trim(),
-                        details,
-                      ),
-                    );
-                  }
-                }}
-                placeholder="e.g. side mirror"
+                accessibilityLabel="Quoted price in Canadian dollars"
+                keyboardType="decimal-pad"
+                onChangeText={setQuotePriceInput}
+                placeholder="e.g. 180.00"
                 placeholderTextColor={colors.muted}
-                style={styles.input}
-                value={broadcastOtherPart}
+                style={styles.quotePriceInput}
+                value={quotePriceInput}
               />
-            ) : null}
-            <Text style={styles.fieldLabel}>Message to yards</Text>
-            <TextInput
-              accessibilityLabel="Prefilled message for nearby yards"
-              multiline
-              onChangeText={setBroadcastMessage}
-              placeholder="Your vehicle, VIN, and selected part will be included"
-              placeholderTextColor={colors.muted}
-              style={[styles.input, styles.broadcastDetailsInput]}
-              textAlignVertical="top"
-              value={broadcastMessage}
-            />
-            {!broadcastSubmitted ? (
-              <View style={styles.broadcastRecipientPreview}>
-                <Text style={styles.sectionLabel}>Recipients · closest first</Text>
-                {broadcastTargets.map((yard) => (
-                  <View key={yard.id} style={styles.broadcastRecipientRow}>
-                    <Text style={styles.broadcastYardName}>{yard.name}</Text>
-                    <Text style={styles.nearbyYardDistance}>
-                      {yard.distanceKm.toFixed(1)} km
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-            <InfoNote>
-              {smsWebhookConfigured
-                ? "Each request is sent to the configured webhook separately. A webhook acknowledgment does not confirm delivery to a yard."
-                : "No eligible SMS webhook dispatch is configured. You can open a prefilled SMS composer for each yard with a listed phone number; you must send it there."}
-            </InfoNote>
-            {!broadcastSubmitted ? (
+              <Text style={styles.quotePriceHelper}>
+                This is a price you received from the yard, not a live app quote.
+              </Text>
+              {quoteEntryError ? (
+                <Text style={styles.quoteEntryError}>{quoteEntryError}</Text>
+              ) : null}
               <PrimaryButton
-                disabled={
-                  !broadcastPart ||
-                  (broadcastPart === "Other" && !broadcastOtherPart.trim())
-                }
-                onPress={() => void submitYardBroadcast()}
+                disabled={isSavingYardQuote || !quotePriceInput.trim()}
+                onPress={() => void saveYardQuote()}
                 title={
-                  smsWebhookConfigured
-                    ? `Send request to ${broadcastTargets.length} yards`
-                    : `Prepare ${broadcastTargets.length} yard messages`
+                  isSavingYardQuote
+                    ? "Saving quote…"
+                    : loggedYardQuotes.some(
+                          (quote) => quote.yardId === quoteEntryYard.id,
+                        )
+                      ? "Update quote"
+                      : "Save quote"
                 }
               />
-            ) : (
-              <View style={styles.broadcastStatusList}>
-                {broadcastTargets.map((yard) => {
-                  const update = broadcastStatuses[yard.id];
-                  const statusLabel =
-                    update?.status === "sending"
-                      ? "Submitting"
-                      : update?.status === "accepted"
-                        ? "Webhook acknowledged"
-                        : update?.status === "replied"
-                          ? "Reply received"
-                          : update?.status === "manual_opened"
-                            ? "SMS composer opened"
-                            : update?.status === "failed"
-                              ? "Not confirmed"
-                              : update?.status === "manual"
-                                ? "Manual contact"
-                                : "Preparing";
-                  return (
-                    <View key={yard.id} style={styles.broadcastYardStatus}>
-                      <View style={styles.broadcastYardStatusTop}>
-                        <Text style={styles.broadcastYardName}>{yard.name}</Text>
-                        <Text style={styles.broadcastStatusLabel}>{statusLabel}</Text>
-                      </View>
-                      <Text style={styles.broadcastStatusDetail}>
-                        {update?.detail ?? "Preparing request…"}
-                      </Text>
-                      {update?.reply ? (
-                        <Text style={styles.broadcastReply}>{update.reply}</Text>
-                      ) : null}
-                      {(update?.status === "manual" || update?.status === "failed") &&
-                      yard.phoneNumber ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => void openBroadcastSms(yard)}
-                          style={styles.broadcastSmsButton}
-                        >
-                          <Text style={styles.broadcastSmsButtonText}>Open SMS</Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </View>
-            )}
-          </ScrollView>
+            </View>
+          ) : null}
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
@@ -3170,14 +3213,6 @@ const styles = StyleSheet.create({
     marginBottom: 7,
   },
   yardCountText: { color: colors.muted, fontSize: 10, fontWeight: "600", flex: 1 },
-  messageAllButton: {
-    minHeight: 34,
-    justifyContent: "center",
-    borderRadius: 9,
-    backgroundColor: colors.greenPale,
-    paddingHorizontal: 10,
-  },
-  messageAllButtonText: { color: colors.green, fontSize: 9, fontWeight: "900" },
   yardFilterRow: { flexDirection: "row", gap: 7, marginBottom: 9 },
   yardFilterPill: {
     borderRadius: 16,
@@ -3386,19 +3421,19 @@ const styles = StyleSheet.create({
     marginTop: 11,
   },
   messageYardButtonText: { color: colors.white, fontSize: 11, fontWeight: "800" },
-  broadcastSafeArea: { flex: 1, backgroundColor: colors.paper },
-  broadcastHeader: {
+  quoteModalSafeArea: { flex: 1, backgroundColor: colors.paper },
+  quoteModalHeader: {
     backgroundColor: colors.ink,
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 18,
   },
-  broadcastCloseButton: { alignSelf: "flex-start", paddingVertical: 6, paddingRight: 12 },
-  broadcastCloseText: { color: "#CBD6DC", fontSize: 11, fontWeight: "700" },
-  broadcastTitle: { color: colors.white, fontSize: 21, fontWeight: "800", marginTop: 8 },
-  broadcastSubtitle: { color: "#CBD6DC", fontSize: 11, lineHeight: 16, marginTop: 6 },
-  broadcastContent: { padding: 18, paddingBottom: 32 },
-  broadcastRequestCard: {
+  quoteModalBackButton: { alignSelf: "flex-start", paddingVertical: 6, paddingRight: 12 },
+  quoteModalBackText: { color: "#CBD6DC", fontSize: 11, fontWeight: "700" },
+  quoteModalTitle: { color: colors.white, fontSize: 21, fontWeight: "800", marginTop: 8 },
+  quoteModalSubtitle: { color: "#CBD6DC", fontSize: 11, lineHeight: 16, marginTop: 6 },
+  quoteModalContent: { padding: 18, paddingBottom: 32 },
+  quoteModalVehicleCard: {
     borderWidth: 1,
     borderColor: "#E1EBE6",
     borderRadius: 12,
@@ -3406,47 +3441,75 @@ const styles = StyleSheet.create({
     padding: 13,
     marginBottom: 16,
   },
-  broadcastVin: { color: colors.inkSoft, fontSize: 10, marginTop: 6 },
-  broadcastVehicle: { color: colors.ink, fontSize: 13, fontWeight: "800", marginTop: 4 },
-  broadcastPartOptions: { flexDirection: "row", flexWrap: "wrap", gap: 7, marginBottom: 10 },
-  broadcastDetailsInput: { minHeight: 78, marginTop: 10, marginBottom: 12, paddingTop: 11 },
-  broadcastRecipientPreview: { marginBottom: 12 },
-  broadcastRecipientRow: {
+  quoteModalVin: { color: colors.inkSoft, fontSize: 10, marginTop: 6 },
+  quoteModalVehicle: { color: colors.ink, fontSize: 13, fontWeight: "800", marginTop: 4 },
+  quotePriceInput: {
+    minHeight: 52,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 11,
+    paddingHorizontal: 13,
+    color: colors.ink,
+    fontSize: 18,
+    fontWeight: "800",
+    backgroundColor: "#FBFCFB",
+  },
+  quotePriceHelper: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginTop: 7 },
+  quoteEntryError: { color: "#A54532", fontSize: 10, lineHeight: 15, marginTop: 8 },
+  quoteStorageError: { color: colors.inkSoft, fontSize: 10, lineHeight: 15 },
+  quoteLoadingRow: { flexDirection: "row", alignItems: "center", gap: 9, padding: 14 },
+  quoteLogYardCard: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-    paddingVertical: 8,
-  },
-  broadcastStatusList: { gap: 8, marginTop: 3 },
-  broadcastYardStatus: {
-    borderRadius: 11,
     borderWidth: 1,
     borderColor: colors.line,
     backgroundColor: colors.white,
+    borderRadius: 12,
     padding: 12,
+    marginBottom: 8,
   },
-  broadcastYardStatusTop: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  broadcastYardName: { color: colors.ink, fontSize: 11, fontWeight: "800", flex: 1 },
-  broadcastStatusLabel: { color: colors.green, fontSize: 8, fontWeight: "900" },
-  broadcastStatusDetail: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 6 },
-  broadcastReply: { color: colors.ink, fontSize: 10, lineHeight: 15, marginTop: 6 },
-  broadcastSmsButton: {
+  quoteLogYardInfo: { flex: 1 },
+  quoteRetailCategory: { color: colors.muted, fontSize: 8, fontWeight: "700", marginTop: 4 },
+  addQuoteButton: {
     alignSelf: "flex-start",
     borderRadius: 8,
     backgroundColor: colors.greenPale,
     paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingVertical: 9,
+  },
+  addQuoteButtonText: { color: colors.green, fontSize: 9, fontWeight: "800" },
+  loggedQuotesList: { marginBottom: 14 },
+  loggedQuoteCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+    padding: 13,
+    marginBottom: 8,
+  },
+  loggedQuoteCardLowest: { borderColor: colors.green, backgroundColor: "#F7FBF8" },
+  loggedQuoteTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  loggedQuoteYardInfo: { flex: 1 },
+  loggedQuotePrice: { color: colors.ink, fontSize: 19, fontWeight: "900" },
+  cheapestQuoteBadge: {
+    alignSelf: "flex-start",
+    color: colors.green,
+    backgroundColor: colors.greenPale,
+    overflow: "hidden",
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    fontSize: 8,
+    fontWeight: "900",
     marginTop: 9,
   },
-  broadcastSmsButtonText: { color: colors.green, fontSize: 9, fontWeight: "800" },
   chatSafeArea: { flex: 1, backgroundColor: colors.paper },
   chatPage: { flex: 1, backgroundColor: colors.paper },
   chatHeader: {
