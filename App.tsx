@@ -2,7 +2,9 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -44,26 +46,93 @@ type PartsAvailability = Exclude<(typeof availabilityOptions)[number], "All">;
 
 type AvailablePart = {
   id: string;
+  yardId: string;
   name: string;
   yard: string;
+  demoPhone: string;
   distanceKm: number;
   priceCad: number;
   condition: string;
   status: PartsAvailability;
 };
 
+type YardChatStatus = "bot" | "connecting_sms" | "live_agent" | "no_reply";
+
 type YardChatMessage = {
   id: number;
   sender: "driver" | "yard";
   text: string;
-  kind?: "typing" | "agent-joined";
+  kind?: "connection" | "typing" | "agent-joined" | "bot-ack";
 };
+
+type YardSmsInquiry = {
+  vin: string;
+  partName: string;
+  yardId: string;
+  priceCad: number;
+  distanceKm: number;
+  message: string;
+};
+
+type YardSmsWebhookResponse =
+  | { status: "connecting_sms" }
+  | { status: "live_agent"; reply: string }
+  | { status: "no_reply" };
+
+type YardSmsResult =
+  | { status: "unconfigured" }
+  | YardSmsWebhookResponse;
+
+// Expo public environment variables are bundled into the app; keep secrets on the server.
+const YARD_SMS_WEBHOOK_URL = process.env.EXPO_PUBLIC_YARD_SMS_WEBHOOK_URL?.trim() ?? "";
+const FIRST_YARD_REPLY =
+  "Thanks for reaching out! We’ll confirm this part’s pickup details shortly.";
+
+async function sendYardSmsInquiry(inquiry: YardSmsInquiry): Promise<YardSmsResult> {
+  if (!YARD_SMS_WEBHOOK_URL) return { status: "unconfigured" };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(YARD_SMS_WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(inquiry),
+      signal: controller.signal,
+    });
+    if (!response.ok) return { status: "no_reply" };
+
+    const result: unknown = await response.json();
+    if (typeof result !== "object" || result === null || Array.isArray(result)) {
+      return { status: "no_reply" };
+    }
+    const webhookResponse = result as Record<string, unknown>;
+    if (webhookResponse.status === "connecting_sms") {
+      return { status: "connecting_sms" };
+    }
+    if (
+      webhookResponse.status === "live_agent" &&
+      typeof webhookResponse.reply === "string" &&
+      webhookResponse.reply.trim()
+    ) {
+      return { status: "live_agent", reply: webhookResponse.reply.trim() };
+    }
+    if (webhookResponse.status === "no_reply") return { status: "no_reply" };
+    return { status: "no_reply" };
+  } catch {
+    return { status: "no_reply" };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 const availableParts: AvailablePart[] = [
   {
     id: "front-bumper",
+    yardId: "northside-auto-recyclers",
     name: "Front Bumper",
     yard: "Northside Auto Recyclers",
+    demoPhone: "+1-202-555-0101",
     distanceKm: 8.4,
     priceCad: 285,
     condition: "Grade A",
@@ -71,8 +140,10 @@ const availableParts: AvailablePart[] = [
   },
   {
     id: "headlight-assembly",
+    yardId: "maple-leaf-salvage",
     name: "Headlight Assembly",
     yard: "Maple Leaf Salvage",
+    demoPhone: "+1-202-555-0102",
     distanceKm: 12.7,
     priceCad: 164.5,
     condition: "Used - Good",
@@ -80,8 +151,10 @@ const availableParts: AvailablePart[] = [
   },
   {
     id: "alternator",
+    yardId: "cityline-auto-parts",
     name: "Alternator",
     yard: "Cityline Auto Parts",
+    demoPhone: "+1-202-555-0103",
     distanceKm: 18.2,
     priceCad: 139.99,
     condition: "Grade A",
@@ -89,8 +162,10 @@ const availableParts: AvailablePart[] = [
   },
   {
     id: "side-mirror",
+    yardId: "highway-7-auto-wreckers",
     name: "Side Mirror",
     yard: "Highway 7 Auto Wreckers",
+    demoPhone: "+1-202-555-0104",
     distanceKm: 23.6,
     priceCad: 98,
     condition: "Needs Paint",
@@ -98,8 +173,10 @@ const availableParts: AvailablePart[] = [
   },
   {
     id: "rear-bumper",
+    yardId: "maple-leaf-salvage",
     name: "Rear Bumper",
     yard: "Maple Leaf Salvage",
+    demoPhone: "+1-202-555-0105",
     distanceKm: 12.7,
     priceCad: 310,
     condition: "Used - Good",
@@ -493,17 +570,40 @@ function AvailablePartsSection({
 function YardChatScreen({
   part,
   messages,
-  agentLive,
+  status,
+  isSimulated,
   onClose,
   onSend,
+  onRetry,
+  onCall,
 }: {
   part: AvailablePart;
   messages: YardChatMessage[];
-  agentLive: boolean;
+  status: YardChatStatus;
+  isSimulated: boolean;
   onClose: () => void;
   onSend: (message: string) => void;
+  onRetry: () => void;
+  onCall: () => void;
 }) {
   const [draft, setDraft] = useState("");
+  const statusText: Record<YardChatStatus, string> = {
+    bot: "Automated demo chat",
+    connecting_sms: "Contacting the yard by SMS…",
+    live_agent: isSimulated ? "Simulated agent connected" : "Live agent connected",
+    no_reply: "No reply from the yard. You can retry the SMS.",
+  };
+
+  function getMessageLabel(message: YardChatMessage) {
+    if (message.kind === "agent-joined") {
+      return isSimulated ? "SIMULATED AGENT" : "LIVE AGENT";
+    }
+    if (message.kind === "bot-ack") return "AUTOMATED ACKNOWLEDGMENT";
+    if (message.kind === "connection" || message.kind === "typing") {
+      return "CONNECTION STATUS";
+    }
+    return "SIMULATED YARD REPLY";
+  }
 
   function sendMessage() {
     const message = draft.trim();
@@ -531,12 +631,36 @@ function YardChatScreen({
             <Text style={styles.chatTitle}>Message Yard</Text>
             <Text style={styles.chatPartName}>{part.name}</Text>
             <Text style={styles.chatYardName}>{part.yard}</Text>
+            <View style={styles.chatHeaderActions}>
+              <Text style={styles.chatDemoPhone}>Demo number: {part.demoPhone}</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={onCall}
+                style={styles.chatCallButton}
+              >
+                <Text style={styles.chatCallButtonText}>Call yard</Text>
+              </Pressable>
+            </View>
           </View>
 
           <View style={styles.chatDemoNotice}>
             <Text style={styles.chatDemoNoticeText}>
-              Demo chat only. Messages aren’t sent to the yard, and yard replies are simulated.
+              Yard listings and phone numbers are fictional demo data. A configured SMS webhook
+              receives your VIN, part, and messages; otherwise chat replies are simulated.
             </Text>
+          </View>
+
+          <View style={styles.chatStatusBar}>
+            <Text style={styles.chatStatusText}>{statusText[status]}</Text>
+            {status === "no_reply" ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={onRetry}
+                style={styles.chatRetryButton}
+              >
+                <Text style={styles.chatRetryButtonText}>Retry SMS</Text>
+              </Pressable>
+            ) : null}
           </View>
 
           <ScrollView
@@ -552,7 +676,7 @@ function YardChatScreen({
               </View>
             ) : (
               messages
-                .filter((message) => message.kind !== "typing" || !agentLive)
+                .filter((message) => message.kind !== "typing" || status !== "live_agent")
                 .map((message) => (
                   <View
                     key={message.id}
@@ -562,11 +686,7 @@ function YardChatScreen({
                     ]}
                   >
                     {message.sender === "yard" ? (
-                      <Text style={styles.chatReplyLabel}>
-                        {message.kind === "agent-joined"
-                          ? "SIMULATED AGENT"
-                          : "SIMULATED YARD REPLY"}
-                      </Text>
+                      <Text style={styles.chatReplyLabel}>{getMessageLabel(message)}</Text>
                     ) : null}
                     <View
                       style={[
@@ -1027,12 +1147,17 @@ function MainApp({ firstName }: { firstName: string }) {
   const [selectedPartListing, setSelectedPartListing] = useState<AvailablePart | null>(null);
   const [activeChatPart, setActiveChatPart] = useState<AvailablePart | null>(null);
   const [yardMessages, setYardMessages] = useState<Record<string, YardChatMessage[]>>({});
-  const [liveAgents, setLiveAgents] = useState<Record<string, boolean>>({});
+  const [yardChatStatuses, setYardChatStatuses] = useState<
+    Record<string, YardChatStatus>
+  >({});
+  const [simulatedChats, setSimulatedChats] = useState<Record<string, boolean>>({});
   const vinRef = useRef(vin);
   const decodeRequestId = useRef(0);
   const decodeController = useRef<AbortController | null>(null);
   const messageId = useRef(0);
   const driverSendCounts = useRef<Record<string, number>>({});
+  const lastSmsInquiries = useRef<Record<string, YardSmsInquiry>>({});
+  const smsRequestVersions = useRef<Record<string, number>>({});
   const replyTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   const vinIsValid = isValidVinFormat(vin);
@@ -1075,11 +1200,72 @@ function MainApp({ firstName }: { firstName: string }) {
     }));
   }
 
+  function markYardAgentLive(
+    partId: string,
+    reply: string,
+    isSimulated: boolean,
+  ) {
+    setYardChatStatuses((current) => ({ ...current, [partId]: "live_agent" }));
+    setSimulatedChats((current) => ({ ...current, [partId]: isSimulated }));
+    setYardMessages((current) => ({
+      ...current,
+      [partId]: (current[partId] ?? []).filter((message) => message.kind !== "typing"),
+    }));
+    appendYardMessage(partId, "yard", reply, "agent-joined");
+  }
+
+  async function postYardInquiry(listing: AvailablePart, inquiry: YardSmsInquiry) {
+    const requestVersion = (smsRequestVersions.current[listing.id] ?? 0) + 1;
+    smsRequestVersions.current[listing.id] = requestVersion;
+    const result = await sendYardSmsInquiry(inquiry);
+    if (smsRequestVersions.current[listing.id] !== requestVersion) return;
+    if (result.status === "unconfigured") return;
+    if (result.status === "live_agent") {
+      markYardAgentLive(listing.id, result.reply, false);
+      return;
+    }
+    setYardChatStatuses((current) => ({
+      ...current,
+      [listing.id]: result.status,
+    }));
+  }
+
+  function retryYardSms(listing: AvailablePart) {
+    const inquiry = lastSmsInquiries.current[listing.id];
+    if (!inquiry) return;
+    setYardChatStatuses((current) => ({
+      ...current,
+      [listing.id]: "connecting_sms",
+    }));
+    void postYardInquiry(listing, inquiry);
+  }
+
+  async function callYard(listing: AvailablePart) {
+    const phoneNumber = listing.demoPhone.replace(/[^\d+]/g, "");
+    try {
+      await Linking.openURL(`tel:${phoneNumber}`);
+    } catch {
+      Alert.alert(
+        "Unable to open the phone app",
+        `We couldn't open a call to ${listing.yard}. The displayed number is for demo use only.`,
+      );
+    }
+  }
+
   function sendYardMessage(listing: AvailablePart, text: string) {
     const message = text.trim();
     if (!message) return;
 
     appendYardMessage(listing.id, "driver", message);
+    const inquiry: YardSmsInquiry = {
+      vin: decodedVehicle?.vin ?? vin,
+      partName: listing.name,
+      yardId: listing.yardId,
+      priceCad: listing.priceCad,
+      distanceKm: listing.distanceKm,
+      message,
+    };
+    lastSmsInquiries.current[listing.id] = inquiry;
     const sendCount = (driverSendCounts.current[listing.id] ?? 0) + 1;
     driverSendCounts.current[listing.id] = sendCount;
 
@@ -1089,29 +1275,52 @@ function MainApp({ firstName }: { firstName: string }) {
         appendYardMessage(
           listing.id,
           "yard",
-          "Thanks for reaching out! We’ll confirm this part’s pickup details shortly.",
+          FIRST_YARD_REPLY,
+          YARD_SMS_WEBHOOK_URL ? "bot-ack" : undefined,
         );
       }, 1000);
       replyTimers.current.add(timer);
+      if (YARD_SMS_WEBHOOK_URL) {
+        setYardChatStatuses((current) => ({
+          ...current,
+          [listing.id]: "connecting_sms",
+        }));
+        void postYardInquiry(listing, inquiry);
+      }
     } else if (sendCount === 2) {
+      setYardChatStatuses((current) => ({
+        ...current,
+        [listing.id]: "connecting_sms",
+      }));
       appendYardMessage(
         listing.id,
         "yard",
         `We are currently reaching a live agent at ${listing.yard}`,
+        "connection",
       );
       appendYardMessage(listing.id, "yard", "...", "typing");
 
-      const timer = setTimeout(() => {
-        replyTimers.current.delete(timer);
-        setLiveAgents((current) => ({ ...current, [listing.id]: true }));
-        appendYardMessage(
-          listing.id,
-          "yard",
-          "A simulated live agent has joined the chat.",
-          "agent-joined",
-        );
-      }, 3000);
-      replyTimers.current.add(timer);
+      if (YARD_SMS_WEBHOOK_URL) {
+        void postYardInquiry(listing, inquiry);
+      } else {
+        setSimulatedChats((current) => ({ ...current, [listing.id]: true }));
+        const timer = setTimeout(() => {
+          replyTimers.current.delete(timer);
+          markYardAgentLive(
+            listing.id,
+            "A simulated live agent has joined the chat.",
+            true,
+          );
+        }, 3000);
+        replyTimers.current.add(timer);
+      }
+    } else if (YARD_SMS_WEBHOOK_URL) {
+      setYardChatStatuses((current) => ({
+        ...current,
+        [listing.id]:
+          current[listing.id] === "live_agent" ? "live_agent" : "connecting_sms",
+      }));
+      void postYardInquiry(listing, inquiry);
     }
   }
 
@@ -1524,8 +1733,9 @@ function MainApp({ firstName }: { firstName: string }) {
                 )}
 
                 <InfoNote>
-                  Sample content is for preview only. Live VIN decoding, yard messaging, inventory,
-                  pricing, and availability are not connected.
+                  Sample listings, pricing, availability, and call numbers are for preview only.
+                  Yard messages use a configured SMS webhook; otherwise, replies are simulated.
+                  Live VIN decoding and inventory are not connected.
                 </InfoNote>
                 <PrimaryButton onPress={resetRequest} title="Start another request" />
               </View>
@@ -1542,11 +1752,16 @@ function MainApp({ firstName }: { firstName: string }) {
       >
         {activeChatPart ? (
           <YardChatScreen
-            agentLive={liveAgents[activeChatPart.id] ?? false}
+            isSimulated={
+              simulatedChats[activeChatPart.id] ?? !YARD_SMS_WEBHOOK_URL
+            }
             messages={yardMessages[activeChatPart.id] ?? []}
             onClose={() => setActiveChatPart(null)}
+            onCall={() => void callYard(activeChatPart)}
+            onRetry={() => retryYardSms(activeChatPart)}
             onSend={(message) => sendYardMessage(activeChatPart, message)}
             part={activeChatPart}
+            status={yardChatStatuses[activeChatPart.id] ?? "bot"}
           />
         ) : null}
       </Modal>
@@ -1938,6 +2153,22 @@ const styles = StyleSheet.create({
   chatTitle: { color: colors.white, fontSize: 22, fontWeight: "800", marginTop: 8 },
   chatPartName: { color: colors.white, fontSize: 13, fontWeight: "700", marginTop: 7 },
   chatYardName: { color: "#CBD6DC", fontSize: 11, marginTop: 3 },
+  chatHeaderActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    marginTop: 12,
+  },
+  chatDemoPhone: { color: "#CBD6DC", fontSize: 10, flex: 1 },
+  chatCallButton: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#78908A",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  chatCallButtonText: { color: colors.white, fontSize: 10, fontWeight: "800" },
   chatDemoNotice: {
     backgroundColor: colors.orangePale,
     borderBottomWidth: 1,
@@ -1946,6 +2177,26 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   chatDemoNoticeText: { color: "#78513F", fontSize: 10, lineHeight: 15 },
+  chatStatusBar: {
+    minHeight: 40,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    backgroundColor: colors.white,
+    borderBottomWidth: 1,
+    borderColor: colors.line,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  chatStatusText: { flex: 1, color: colors.inkSoft, fontSize: 10, fontWeight: "700" },
+  chatRetryButton: {
+    borderRadius: 9,
+    backgroundColor: colors.orangePale,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  chatRetryButtonText: { color: "#9A4F2E", fontSize: 10, fontWeight: "800" },
   chatMessages: { flexGrow: 1, justifyContent: "flex-end", padding: 16, gap: 13 },
   chatEmptyState: {
     alignItems: "center",
