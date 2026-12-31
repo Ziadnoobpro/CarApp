@@ -56,6 +56,7 @@ type YardChatMessage = {
   id: number;
   sender: "driver" | "yard";
   text: string;
+  kind?: "typing" | "agent-joined";
 };
 
 const availableParts: AvailablePart[] = [
@@ -492,11 +493,13 @@ function AvailablePartsSection({
 function YardChatScreen({
   part,
   messages,
+  agentLive,
   onClose,
   onSend,
 }: {
   part: AvailablePart;
   messages: YardChatMessage[];
+  agentLive: boolean;
   onClose: () => void;
   onSend: (message: string) => void;
 }) {
@@ -548,36 +551,42 @@ function YardChatScreen({
                 </Text>
               </View>
             ) : (
-              messages.map((message) => (
-                <View
-                  key={message.id}
-                  style={[
-                    styles.chatMessageGroup,
-                    message.sender === "driver" && styles.chatMessageGroupDriver,
-                  ]}
-                >
-                  {message.sender === "yard" ? (
-                    <Text style={styles.chatReplyLabel}>SIMULATED YARD REPLY</Text>
-                  ) : null}
+              messages
+                .filter((message) => message.kind !== "typing" || !agentLive)
+                .map((message) => (
                   <View
+                    key={message.id}
                     style={[
-                      styles.chatBubble,
-                      message.sender === "driver"
-                        ? styles.chatBubbleDriver
-                        : styles.chatBubbleYard,
+                      styles.chatMessageGroup,
+                      message.sender === "driver" && styles.chatMessageGroupDriver,
                     ]}
                   >
-                    <Text
+                    {message.sender === "yard" ? (
+                      <Text style={styles.chatReplyLabel}>
+                        {message.kind === "agent-joined"
+                          ? "SIMULATED AGENT"
+                          : "SIMULATED YARD REPLY"}
+                      </Text>
+                    ) : null}
+                    <View
                       style={[
-                        styles.chatMessageText,
-                        message.sender === "driver" && styles.chatMessageTextDriver,
+                        styles.chatBubble,
+                        message.sender === "driver"
+                          ? styles.chatBubbleDriver
+                          : styles.chatBubbleYard,
                       ]}
                     >
-                      {message.text}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.chatMessageText,
+                          message.sender === "driver" && styles.chatMessageTextDriver,
+                        ]}
+                      >
+                        {message.text}
+                      </Text>
+                    </View>
                   </View>
-                </View>
-              ))
+                ))
             )}
           </ScrollView>
 
@@ -1018,10 +1027,12 @@ function MainApp({ firstName }: { firstName: string }) {
   const [selectedPartListing, setSelectedPartListing] = useState<AvailablePart | null>(null);
   const [activeChatPart, setActiveChatPart] = useState<AvailablePart | null>(null);
   const [yardMessages, setYardMessages] = useState<Record<string, YardChatMessage[]>>({});
+  const [liveAgents, setLiveAgents] = useState<Record<string, boolean>>({});
   const vinRef = useRef(vin);
   const decodeRequestId = useRef(0);
   const decodeController = useRef<AbortController | null>(null);
   const messageId = useRef(0);
+  const driverSendCounts = useRef<Record<string, number>>({});
   const replyTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   const vinIsValid = isValidVinFormat(vin);
@@ -1050,11 +1061,13 @@ function MainApp({ firstName }: { firstName: string }) {
     partId: string,
     sender: YardChatMessage["sender"],
     text: string,
+    kind?: YardChatMessage["kind"],
   ) {
     const message: YardChatMessage = {
       id: messageId.current++,
       sender,
       text,
+      kind,
     };
     setYardMessages((current) => ({
       ...current,
@@ -1067,15 +1080,39 @@ function MainApp({ firstName }: { firstName: string }) {
     if (!message) return;
 
     appendYardMessage(listing.id, "driver", message);
-    const timer = setTimeout(() => {
-      replyTimers.current.delete(timer);
+    const sendCount = (driverSendCounts.current[listing.id] ?? 0) + 1;
+    driverSendCounts.current[listing.id] = sendCount;
+
+    if (sendCount === 1) {
+      const timer = setTimeout(() => {
+        replyTimers.current.delete(timer);
+        appendYardMessage(
+          listing.id,
+          "yard",
+          "Thanks for reaching out! We’ll confirm this part’s pickup details shortly.",
+        );
+      }, 1000);
+      replyTimers.current.add(timer);
+    } else if (sendCount === 2) {
       appendYardMessage(
         listing.id,
         "yard",
-        "Thanks for reaching out! We’ll confirm this part’s pickup details shortly.",
+        `We are currently reaching a live agent at ${listing.yard}`,
       );
-    }, 1000);
-    replyTimers.current.add(timer);
+      appendYardMessage(listing.id, "yard", "...", "typing");
+
+      const timer = setTimeout(() => {
+        replyTimers.current.delete(timer);
+        setLiveAgents((current) => ({ ...current, [listing.id]: true }));
+        appendYardMessage(
+          listing.id,
+          "yard",
+          "A simulated live agent has joined the chat.",
+          "agent-joined",
+        );
+      }, 3000);
+      replyTimers.current.add(timer);
+    }
   }
 
   function handleVinChange(value: string) {
@@ -1505,6 +1542,7 @@ function MainApp({ firstName }: { firstName: string }) {
       >
         {activeChatPart ? (
           <YardChatScreen
+            agentLive={liveAgents[activeChatPart.id] ?? false}
             messages={yardMessages[activeChatPart.id] ?? []}
             onClose={() => setActiveChatPart(null)}
             onSend={(message) => sendYardMessage(activeChatPart, message)}
