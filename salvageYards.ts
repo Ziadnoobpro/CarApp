@@ -146,58 +146,82 @@ export async function searchSalvageYards(
   }
 
   try {
-    const searchTerms = [
-      "salvage yards auto recyclers used auto parts",
-      context.make.trim(),
-      context.model.trim(),
-      context.partName.trim(),
-    ].filter(Boolean);
-    const response = await fetch("https://places.googleapis.com/v1/places:searchText", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": apiKey,
-        "X-Goog-FieldMask":
-          "places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber",
-      },
-      body: JSON.stringify({
-        textQuery: searchTerms.join(" "),
-        maxResultCount: 10,
-        locationBias: {
-          circle: {
-            center: {
-              latitude: coordinates.latitude,
-              longitude: coordinates.longitude,
+    const queries = [
+      "salvage yard",
+      "auto recycler",
+      "used auto parts",
+      "auto parts store",
+      `${context.make.trim()} ${context.model.trim()} ${context.partName.trim()} auto parts`
+        .replace(/\s+/g, " ")
+        .trim(),
+    ];
+    const placesById = new Map<string, unknown>();
+    let successfulPages = 0;
+
+    for (const textQuery of queries) {
+      let pageToken: string | undefined;
+      for (let pageIndex = 0; pageIndex < 3; pageIndex += 1) {
+        const response = await fetch(
+          "https://places.googleapis.com/v1/places:searchText",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Goog-Api-Key": apiKey,
+              "X-Goog-FieldMask":
+                "places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,nextPageToken",
             },
-            radius: Math.min(radiusKm * 1000, 50000),
+            body: JSON.stringify({
+              textQuery,
+              pageSize: 20,
+              rankPreference: "DISTANCE",
+              ...(pageToken ? { pageToken } : {}),
+              locationBias: {
+                circle: {
+                  center: {
+                    latitude: coordinates.latitude,
+                    longitude: coordinates.longitude,
+                  },
+                  radius: Math.min(radiusKm * 1000, 50000),
+                },
+              },
+            }),
           },
-        },
-      }),
-    });
-    if (!response.ok) {
+        );
+        if (!response.ok) break;
+
+        const payload: unknown = await response.json();
+        if (!payload || typeof payload !== "object" || !("places" in payload)) {
+          break;
+        }
+        const pagePlaces = (payload as { places?: unknown }).places;
+        if (!Array.isArray(pagePlaces)) break;
+        successfulPages += 1;
+
+        for (const place of pagePlaces) {
+          if (!place || typeof place !== "object") continue;
+          const placeId = (place as Record<string, unknown>).id;
+          if (typeof placeId === "string" && !placesById.has(placeId)) {
+            placesById.set(placeId, place);
+          }
+        }
+
+        const nextPageToken = (payload as { nextPageToken?: unknown }).nextPageToken;
+        if (typeof nextPageToken !== "string" || nextPageToken.length === 0) break;
+        pageToken = nextPageToken;
+      }
+    }
+
+    if (successfulPages === 0) {
       return fallbackResult(
         "Google Places could not be reached; showing Kelowna example yards.",
       );
     }
-
-    const payload: unknown = await response.json();
-    if (!payload || typeof payload !== "object" || !("places" in payload)) {
-      return fallbackResult(
-        "Google Places returned unexpected data; showing Kelowna example yards.",
-      );
-    }
-
-    const places = (payload as { places?: unknown }).places;
-    if (!Array.isArray(places)) {
-      return fallbackResult(
-        "Google Places returned unexpected data; showing Kelowna example yards.",
-      );
-    }
-    if (places.length === 0) {
+    if (placesById.size === 0) {
       return noResultsResult("Google Places found no nearby salvage yards.");
     }
 
-    const placeCandidates = places.flatMap(
+    const placeCandidates = Array.from(placesById.values()).flatMap(
       (place: unknown): (SalvageYard & { coordinates: Coordinates })[] => {
       if (!place || typeof place !== "object") return [];
       const record = place as Record<string, unknown>;
@@ -246,15 +270,20 @@ export async function searchSalvageYards(
       );
     }
 
-    const yards = await Promise.all(
-      placeCandidates.map(async (yard) => {
+    const yards = new Array<SalvageYard>(placeCandidates.length);
+    let nextCandidateIndex = 0;
+    async function routeCandidates() {
+      while (nextCandidateIndex < placeCandidates.length) {
+        const candidateIndex = nextCandidateIndex;
+        nextCandidateIndex += 1;
+        const yard = placeCandidates[candidateIndex];
         const drivingDistanceKm = await drivingDistanceInKm(
           coordinates,
           yard.coordinates,
           apiKey,
         );
         const distanceKm = drivingDistanceKm ?? yard.distanceKm;
-        return {
+        yards[candidateIndex] = {
           id: yard.id,
           name: yard.name,
           address: yard.address,
@@ -262,7 +291,13 @@ export async function searchSalvageYards(
           distanceSource: drivingDistanceKm === null ? "straight_line" as const : "driving_route" as const,
           ...(yard.phoneNumber ? { phoneNumber: yard.phoneNumber } : {}),
         };
-      }),
+      }
+    }
+    await Promise.all(
+      Array.from(
+        { length: Math.min(5, placeCandidates.length) },
+        () => routeCandidates(),
+      ),
     );
     const nearbyYards = yards
       .filter((yard) => yard.distanceKm <= radiusKm)
