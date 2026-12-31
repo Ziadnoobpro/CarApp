@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   SafeAreaView,
@@ -49,6 +50,12 @@ type AvailablePart = {
   priceCad: number;
   condition: string;
   status: PartsAvailability;
+};
+
+type YardChatMessage = {
+  id: number;
+  sender: "driver" | "yard";
+  text: string;
 };
 
 const availableParts: AvailablePart[] = [
@@ -359,7 +366,11 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
   );
 }
 
-function AvailablePartsSection() {
+function AvailablePartsSection({
+  onMessageYard,
+}: {
+  onMessageYard: (part: AvailablePart) => void;
+}) {
   const [search, setSearch] = useState("");
   const [selectedAvailability, setSelectedAvailability] =
     useState<(typeof availabilityOptions)[number]>("All");
@@ -457,6 +468,16 @@ function AvailablePartsSection() {
                 currency: "CAD",
               })}
             </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => onMessageYard(part)}
+              style={({ pressed }) => [
+                styles.messageYardButton,
+                pressed && styles.buttonPressed,
+              ]}
+            >
+              <Text style={styles.messageYardButtonText}>Message Yard</Text>
+            </Pressable>
           </View>
         ))
       ) : (
@@ -465,6 +486,135 @@ function AvailablePartsSection() {
         </View>
       )}
     </View>
+  );
+}
+
+function YardChatScreen({
+  part,
+  messages,
+  onClose,
+  onSend,
+}: {
+  part: AvailablePart;
+  messages: YardChatMessage[];
+  onClose: () => void;
+  onSend: (message: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+
+  function sendMessage() {
+    const message = draft.trim();
+    if (!message) return;
+    onSend(message);
+    setDraft("");
+  }
+
+  return (
+    <SafeAreaView style={styles.chatSafeArea}>
+      <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={styles.flex}
+      >
+        <View style={styles.chatPage}>
+          <View style={styles.chatHeader}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onClose}
+              style={styles.chatBackButton}
+            >
+              <Text style={styles.chatBackText}>‹  Available Parts</Text>
+            </Pressable>
+            <Text style={styles.chatTitle}>Message Yard</Text>
+            <Text style={styles.chatPartName}>{part.name}</Text>
+            <Text style={styles.chatYardName}>{part.yard}</Text>
+          </View>
+
+          <View style={styles.chatDemoNotice}>
+            <Text style={styles.chatDemoNoticeText}>
+              Demo chat only. Messages aren’t sent to the yard, and yard replies are simulated.
+            </Text>
+          </View>
+
+          <ScrollView
+            contentContainerStyle={styles.chatMessages}
+            keyboardShouldPersistTaps="handled"
+          >
+            {messages.length === 0 ? (
+              <View style={styles.chatEmptyState}>
+                <Text style={styles.chatEmptyTitle}>Start the conversation</Text>
+                <Text style={styles.chatEmptyText}>
+                  Ask about this part’s condition or pickup details.
+                </Text>
+              </View>
+            ) : (
+              messages.map((message) => (
+                <View
+                  key={message.id}
+                  style={[
+                    styles.chatMessageGroup,
+                    message.sender === "driver" && styles.chatMessageGroupDriver,
+                  ]}
+                >
+                  {message.sender === "yard" ? (
+                    <Text style={styles.chatReplyLabel}>SIMULATED YARD REPLY</Text>
+                  ) : null}
+                  <View
+                    style={[
+                      styles.chatBubble,
+                      message.sender === "driver"
+                        ? styles.chatBubbleDriver
+                        : styles.chatBubbleYard,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chatMessageText,
+                        message.sender === "driver" && styles.chatMessageTextDriver,
+                      ]}
+                    >
+                      {message.text}
+                    </Text>
+                  </View>
+                </View>
+              ))
+            )}
+          </ScrollView>
+
+          <View style={styles.chatComposer}>
+            <TextInput
+              accessibilityLabel="Write a message to the yard"
+              multiline
+              onChangeText={setDraft}
+              onSubmitEditing={sendMessage}
+              placeholder="Write a message…"
+              placeholderTextColor={colors.muted}
+              returnKeyType="send"
+              style={styles.chatInput}
+              value={draft}
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={!draft.trim()}
+              onPress={sendMessage}
+              style={[
+                styles.chatSendButton,
+                !draft.trim() && styles.buttonDisabled,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.chatSendText,
+                  !draft.trim() && styles.buttonDisabledText,
+                ]}
+              >
+                Send
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
@@ -866,9 +1016,13 @@ function MainApp({ firstName }: { firstName: string }) {
   const [otherPart, setOtherPart] = useState("");
   const [details, setDetails] = useState("");
   const [selectedPartListing, setSelectedPartListing] = useState<AvailablePart | null>(null);
+  const [activeChatPart, setActiveChatPart] = useState<AvailablePart | null>(null);
+  const [yardMessages, setYardMessages] = useState<Record<string, YardChatMessage[]>>({});
   const vinRef = useRef(vin);
   const decodeRequestId = useRef(0);
   const decodeController = useRef<AbortController | null>(null);
+  const messageId = useRef(0);
+  const replyTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   const vinIsValid = isValidVinFormat(vin);
   const vehicleIsComplete = vinIsValid && decodedVehicle?.vin === vin;
@@ -886,9 +1040,43 @@ function MainApp({ firstName }: { firstName: string }) {
     () => () => {
       decodeRequestId.current += 1;
       decodeController.current?.abort();
+      replyTimers.current.forEach((timer) => clearTimeout(timer));
+      replyTimers.current.clear();
     },
     [],
   );
+
+  function appendYardMessage(
+    partId: string,
+    sender: YardChatMessage["sender"],
+    text: string,
+  ) {
+    const message: YardChatMessage = {
+      id: messageId.current++,
+      sender,
+      text,
+    };
+    setYardMessages((current) => ({
+      ...current,
+      [partId]: [...(current[partId] ?? []), message],
+    }));
+  }
+
+  function sendYardMessage(listing: AvailablePart, text: string) {
+    const message = text.trim();
+    if (!message) return;
+
+    appendYardMessage(listing.id, "driver", message);
+    const timer = setTimeout(() => {
+      replyTimers.current.delete(timer);
+      appendYardMessage(
+        listing.id,
+        "yard",
+        "Thanks for reaching out! We’ll confirm this part’s pickup details shortly.",
+      );
+    }, 1000);
+    replyTimers.current.add(timer);
+  }
 
   function handleVinChange(value: string) {
     const nextVin = value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
@@ -989,6 +1177,7 @@ function MainApp({ firstName }: { firstName: string }) {
   function resetRequest() {
     setStep(1);
     setSelectedPartListing(null);
+    setActiveChatPart(null);
     handleVinChange("");
     setYear("");
     setMake("");
@@ -1088,7 +1277,7 @@ function MainApp({ firstName }: { firstName: string }) {
                     {decodedVehicle ? (
                       <>
                         <VehicleDetailsCard vehicle={decodedVehicle} />
-                        <AvailablePartsSection />
+                        <AvailablePartsSection onMessageYard={setActiveChatPart} />
                       </>
                     ) : null}
 
@@ -1309,6 +1498,20 @@ function MainApp({ firstName }: { firstName: string }) {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+      <Modal
+        animationType="slide"
+        onRequestClose={() => setActiveChatPart(null)}
+        visible={activeChatPart !== null}
+      >
+        {activeChatPart ? (
+          <YardChatScreen
+            messages={yardMessages[activeChatPart.id] ?? []}
+            onClose={() => setActiveChatPart(null)}
+            onSend={(message) => sendYardMessage(activeChatPart, message)}
+            part={activeChatPart}
+          />
+        ) : null}
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1675,6 +1878,91 @@ const styles = StyleSheet.create({
   buttonDisabled: { backgroundColor: "#E2E8E5" },
   buttonDisabledText: { color: "#9AA8A1" },
   buttonPressed: { opacity: 0.84, transform: [{ scale: 0.99 }] },
+  messageYardButton: {
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
+    backgroundColor: colors.green,
+    marginTop: 11,
+  },
+  messageYardButtonText: { color: colors.white, fontSize: 11, fontWeight: "800" },
+  chatSafeArea: { flex: 1, backgroundColor: colors.paper },
+  chatPage: { flex: 1, backgroundColor: colors.paper },
+  chatHeader: {
+    backgroundColor: colors.ink,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 18,
+  },
+  chatBackButton: { alignSelf: "flex-start", paddingVertical: 6, paddingRight: 12 },
+  chatBackText: { color: "#CBD6DC", fontSize: 11, fontWeight: "700" },
+  chatTitle: { color: colors.white, fontSize: 22, fontWeight: "800", marginTop: 8 },
+  chatPartName: { color: colors.white, fontSize: 13, fontWeight: "700", marginTop: 7 },
+  chatYardName: { color: "#CBD6DC", fontSize: 11, marginTop: 3 },
+  chatDemoNotice: {
+    backgroundColor: colors.orangePale,
+    borderBottomWidth: 1,
+    borderColor: "#F2DFD4",
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  chatDemoNoticeText: { color: "#78513F", fontSize: 10, lineHeight: 15 },
+  chatMessages: { flexGrow: 1, justifyContent: "flex-end", padding: 16, gap: 13 },
+  chatEmptyState: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 28,
+    paddingHorizontal: 20,
+  },
+  chatEmptyTitle: { color: colors.ink, fontSize: 15, fontWeight: "800" },
+  chatEmptyText: { color: colors.inkSoft, fontSize: 11, textAlign: "center", marginTop: 5 },
+  chatMessageGroup: { alignSelf: "flex-start", maxWidth: "84%" },
+  chatMessageGroupDriver: { alignSelf: "flex-end" },
+  chatReplyLabel: { color: colors.muted, fontSize: 8, fontWeight: "900", letterSpacing: 0.6, marginBottom: 4 },
+  chatBubble: { borderRadius: 15, paddingHorizontal: 13, paddingVertical: 10 },
+  chatBubbleYard: {
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderBottomLeftRadius: 4,
+  },
+  chatBubbleDriver: { backgroundColor: colors.green, borderBottomRightRadius: 4 },
+  chatMessageText: { color: colors.ink, fontSize: 12, lineHeight: 18 },
+  chatMessageTextDriver: { color: colors.white },
+  chatComposer: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 9,
+    backgroundColor: colors.white,
+    borderTopWidth: 1,
+    borderColor: colors.line,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  chatInput: {
+    flex: 1,
+    minHeight: 42,
+    maxHeight: 110,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: colors.ink,
+    fontSize: 12,
+    backgroundColor: "#FBFCFB",
+  },
+  chatSendButton: {
+    minWidth: 62,
+    height: 42,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 11,
+    backgroundColor: colors.green,
+    paddingHorizontal: 12,
+  },
+  chatSendText: { color: colors.white, fontSize: 11, fontWeight: "800" },
   cardFootnote: { color: colors.muted, fontSize: 9, lineHeight: 14, textAlign: "center", marginTop: 12 },
   partGrid: { flexDirection: "row", flexWrap: "wrap", gap: 9, marginTop: 9, marginBottom: 17 },
   partOption: {
