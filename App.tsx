@@ -123,7 +123,7 @@ const parts = [
 
 const availabilityOptions = ["All", "In Stock", "Low Stock", "On Hold"] as const;
 type PartsAvailability = Exclude<(typeof availabilityOptions)[number], "All">;
-const salvageYardRadiusOptions = [5, 10, 15, 20, 25, 30, 40, 50] as const;
+const salvageYardRadiusOptions = [5, 10, 15, 20, 25, 30, 40, 50, 75, 100] as const;
 
 type AvailablePart = {
   id: string;
@@ -547,14 +547,14 @@ function SalvageYardsSection({
   onMessageYard,
   result,
   isLoading,
-  selectedRadiusMiles,
-  onSelectRadius,
+  selectedRadiusKm,
+  onSelectRadiusKm,
 }: {
   onMessageYard: (yard: SalvageYard) => void;
   result: SalvageYardSearchResult | null;
   isLoading: boolean;
-  selectedRadiusMiles: number | null;
-  onSelectRadius: (radiusMiles: number) => void;
+  selectedRadiusKm: number | null;
+  onSelectRadiusKm: (radiusKm: number) => void;
 }) {
   const [radiusMenuOpen, setRadiusMenuOpen] = useState(false);
 
@@ -572,50 +572,50 @@ function SalvageYardsSection({
           style={styles.radiusDropdownButton}
         >
           <Text style={styles.radiusDropdownText}>
-            {selectedRadiusMiles === null
+            {selectedRadiusKm === null
               ? "Select radius"
-              : `${selectedRadiusMiles} miles`}
+              : `${selectedRadiusKm} km`}
           </Text>
           <Text style={styles.radiusDropdownArrow}>{radiusMenuOpen ? "⌃" : "⌄"}</Text>
         </Pressable>
       </View>
       {radiusMenuOpen ? (
         <View style={styles.radiusDropdownOptions}>
-          {salvageYardRadiusOptions.map((radiusMiles) => (
+          {salvageYardRadiusOptions.map((radiusKm) => (
             <Pressable
               accessibilityRole="button"
-              accessibilityState={{ selected: selectedRadiusMiles === radiusMiles }}
-              key={radiusMiles}
+              accessibilityState={{ selected: selectedRadiusKm === radiusKm }}
+              key={radiusKm}
               onPress={() => {
                 setRadiusMenuOpen(false);
-                onSelectRadius(radiusMiles);
+                onSelectRadiusKm(radiusKm);
               }}
               style={[
                 styles.radiusDropdownOption,
-                selectedRadiusMiles === radiusMiles && styles.radiusDropdownOptionSelected,
+                selectedRadiusKm === radiusKm && styles.radiusDropdownOptionSelected,
               ]}
             >
               <Text
                 style={[
                   styles.radiusDropdownOptionText,
-                  selectedRadiusMiles === radiusMiles &&
+                  selectedRadiusKm === radiusKm &&
                     styles.radiusDropdownOptionTextSelected,
                 ]}
               >
-                {radiusMiles} miles
+                {radiusKm} km
               </Text>
             </Pressable>
           ))}
         </View>
       ) : null}
       <Text style={styles.nearbyYardsMessage}>
-        {selectedRadiusMiles === null
+        {selectedRadiusKm === null
           ? "Select a radius to load nearby salvage yards"
           : isLoading
             ? "Checking location and searching nearby yards…"
             : result?.message ?? "Nearby yard results will appear here."}
       </Text>
-      {selectedRadiusMiles !== null
+      {selectedRadiusKm !== null
         ? result?.yards.map((yard) => (
             <View key={yard.id} style={styles.nearbyYardCard}>
               <View style={styles.nearbyYardTop}>
@@ -1580,7 +1580,7 @@ function MainApp({
   const [salvageYardSearch, setSalvageYardSearch] =
     useState<SalvageYardSearchResult | null>(null);
   const [isSearchingSalvageYards, setIsSearchingSalvageYards] = useState(false);
-  const [selectedYardRadiusMiles, setSelectedYardRadiusMiles] = useState<number | null>(null);
+  const [selectedYardRadiusKm, setSelectedYardRadiusKm] = useState<number | null>(null);
   const [isDecodingVin, setIsDecodingVin] = useState(false);
   const [vinDecodeError, setVinDecodeError] = useState("");
   const [year, setYear] = useState("");
@@ -1798,7 +1798,7 @@ function MainApp({
     yardSearchRequestId.current += 1;
     setSalvageYardSearch(null);
     setIsSearchingSalvageYards(false);
-    setSelectedYardRadiusMiles(null);
+    setSelectedYardRadiusKm(null);
     setIsDecodingVin(false);
     setVinDecodeError("");
     setYear("");
@@ -1806,7 +1806,7 @@ function MainApp({
     setModel("");
   }
 
-  async function loadNearbySalvageYards(radiusMiles: number) {
+  async function loadNearbySalvageYards(radiusKm: number) {
     const requestId = ++yardSearchRequestId.current;
     setSalvageYardSearch(null);
     setIsSearchingSalvageYards(true);
@@ -1829,7 +1829,11 @@ function MainApp({
       const result = await searchSalvageYards({
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
-      }, radiusMiles);
+      }, radiusKm, {
+        make: decodedVehicle?.make ?? make,
+        model: decodedVehicle?.model ?? model,
+        partName: requestedPart,
+      });
       if (yardSearchRequestId.current === requestId) {
         setSalvageYardSearch(result);
       }
@@ -1848,9 +1852,9 @@ function MainApp({
     }
   }
 
-  function selectYardRadius(radiusMiles: number) {
-    setSelectedYardRadiusMiles(radiusMiles);
-    void loadNearbySalvageYards(radiusMiles);
+  function selectYardRadius(radiusKm: number) {
+    setSelectedYardRadiusKm(radiusKm);
+    void loadNearbySalvageYards(radiusKm);
   }
 
   async function decodeVin() {
@@ -2047,9 +2051,9 @@ function MainApp({
                         <SalvageYardsSection
                           isLoading={isSearchingSalvageYards}
                           onMessageYard={openYardChat}
-                          onSelectRadius={selectYardRadius}
+                          onSelectRadiusKm={selectYardRadius}
                           result={salvageYardSearch}
-                          selectedRadiusMiles={selectedYardRadiusMiles}
+                          selectedRadiusKm={selectedYardRadiusKm}
                         />
                       </>
                     ) : null}

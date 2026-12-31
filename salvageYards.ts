@@ -13,6 +13,12 @@ export type SalvageYardSearchResult = {
   message: string;
 };
 
+export type SalvageYardSearchContext = {
+  make: string;
+  model: string;
+  partName: string;
+};
+
 type Coordinates = {
   latitude: number;
   longitude: number;
@@ -129,7 +135,8 @@ function noResultsResult(message: string): SalvageYardSearchResult {
 
 export async function searchSalvageYards(
   coordinates: Coordinates,
-  radiusMiles: number,
+  radiusKm: number,
+  context: SalvageYardSearchContext,
 ): Promise<SalvageYardSearchResult> {
   const apiKey = process.env.EXPO_PUBLIC_GOOGLE_PLACES_API_KEY?.trim();
   if (!apiKey) {
@@ -139,6 +146,12 @@ export async function searchSalvageYards(
   }
 
   try {
+    const searchTerms = [
+      "salvage yards auto recyclers used auto parts",
+      context.make.trim(),
+      context.model.trim(),
+      context.partName.trim(),
+    ].filter(Boolean);
     const response = await fetch("https://places.googleapis.com/v1/places:searchText", {
       method: "POST",
       headers: {
@@ -148,7 +161,7 @@ export async function searchSalvageYards(
           "places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber",
       },
       body: JSON.stringify({
-        textQuery: "salvage yards and auto recyclers",
+        textQuery: searchTerms.join(" "),
         maxResultCount: 10,
         locationBias: {
           circle: {
@@ -156,7 +169,7 @@ export async function searchSalvageYards(
               latitude: coordinates.latitude,
               longitude: coordinates.longitude,
             },
-            radius: Math.min(radiusMiles * 1609.344, 50000),
+            radius: Math.min(radiusKm * 1000, 50000),
           },
         },
       }),
@@ -251,7 +264,6 @@ export async function searchSalvageYards(
         };
       }),
     );
-    const radiusKm = radiusMiles * 1.609344;
     const nearbyYards = yards
       .filter((yard) => yard.distanceKm <= radiusKm)
       .sort((left, right) => left.distanceKm - right.distanceKm);
@@ -261,7 +273,7 @@ export async function searchSalvageYards(
       source: "google_places",
       message:
         nearbyYards.length === 0
-          ? `No salvage yards were found within ${radiusMiles} miles.`
+          ? `No salvage yards were found within ${radiusKm} km.`
           : nearbyYards.some((yard) => yard.distanceSource === "straight_line")
             ? "Driving distance is unavailable for some yards; those distances are straight-line estimates."
             : "Nearby salvage yards, sorted by driving distance.",
