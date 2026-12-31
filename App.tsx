@@ -566,7 +566,9 @@ function isLoggedYardQuote(value: unknown): value is LoggedYardQuote {
 function parseYardQuotePriceCents(input: string): number | null {
   const normalizedPrice = input.trim().replace(/[$,\s]/g, "");
   if (!/^\d+(?:\.\d{1,2})?$/.test(normalizedPrice)) return null;
-  const priceCents = Math.round(Number(normalizedPrice) * 100);
+  const parsedPrice = Number.parseFloat(normalizedPrice);
+  if (Number.isNaN(parsedPrice) || parsedPrice <= 0) return null;
+  const priceCents = Math.round(parsedPrice * 100);
   return Number.isSafeInteger(priceCents) && priceCents > 0 ? priceCents : null;
 }
 
@@ -1758,7 +1760,9 @@ function MainApp({
   const [yardChatStatuses, setYardChatStatuses] = useState<
     Record<string, YardChatStatus>
   >({});
-  const [loggedYardQuotes, setLoggedYardQuotes] = useState<LoggedYardQuote[]>([]);
+  const [loggedYardQuotes, setLoggedYardQuotes] = useState<
+    Record<string, LoggedYardQuote>
+  >({});
   const [isLoadingYardQuotes, setIsLoadingYardQuotes] = useState(true);
   const [quoteStorageError, setQuoteStorageError] = useState("");
   const [quoteEntryYard, setQuoteEntryYard] = useState<SalvageYard | null>(null);
@@ -1789,7 +1793,33 @@ function MainApp({
     quoteVin && requestedPart
       ? `${YARD_QUOTES_STORAGE_KEY}:${encodeURIComponent(quoteVin)}:${encodeURIComponent(requestedPart.toLowerCase())}`
       : null;
-  const sortedLoggedYardQuotes = sortLoggedYardQuotes(loggedYardQuotes);
+  const currentYardQuotes =
+    salvageYardSearch?.source === "google_places"
+      ? salvageYardSearch.yards
+          .filter(
+            (yard) =>
+              yard.sourceCategory === "used" ||
+              yard.sourceCategory === "new",
+          )
+          .map((yard) => ({
+            yard,
+            quote: loggedYardQuotes[yard.id],
+          }))
+          .sort((left, right) => {
+            if (left.quote && right.quote) {
+              return (
+                left.quote.priceCents - right.quote.priceCents ||
+                left.yard.distanceKm - right.yard.distanceKm
+              );
+            }
+            if (left.quote) return -1;
+            if (right.quote) return 1;
+            return left.yard.distanceKm - right.yard.distanceKm;
+          })
+      : [];
+  const sortedLoggedYardQuotes = sortLoggedYardQuotes(
+    Object.values(loggedYardQuotes),
+  );
   const lowestLoggedQuoteCents =
     getLowestLoggedQuoteCents(sortedLoggedYardQuotes);
   const lowestLoggedQuoteCount =
@@ -1822,31 +1852,38 @@ function MainApp({
     let cancelled = false;
     setIsLoadingYardQuotes(true);
     setQuoteStorageError("");
-    setLoggedYardQuotes([]);
+    setLoggedYardQuotes({});
 
     async function loadQuotes() {
       try {
         const storedValue = await AsyncStorage.getItem(storageKey);
         if (cancelled) return;
         if (!storedValue) {
-          setLoggedYardQuotes([]);
+          setLoggedYardQuotes({});
           return;
         }
         const parsedValue: unknown = JSON.parse(storedValue);
         if (!Array.isArray(parsedValue)) {
           throw new Error("Saved quote data is not a list.");
         }
+        const validQuotes = parsedValue.filter(
+          (quote): quote is LoggedYardQuote =>
+            isLoggedYardQuote(quote) &&
+            quote.vin === quoteVin &&
+            quote.partName === requestedPart,
+        );
         setLoggedYardQuotes(
-          parsedValue.filter(
-            (quote): quote is LoggedYardQuote =>
-              isLoggedYardQuote(quote) &&
-              quote.vin === quoteVin &&
-              quote.partName === requestedPart,
+          validQuotes.reduce<Record<string, LoggedYardQuote>>(
+            (quotesByYard, quote) => {
+              quotesByYard[quote.yardId] = quote;
+              return quotesByYard;
+            },
+            {},
           ),
         );
       } catch {
         if (!cancelled) {
-          setLoggedYardQuotes([]);
+          setLoggedYardQuotes({});
           setQuoteStorageError(
             "Saved quotes could not be loaded. You can still add quotes for this request.",
           );
@@ -1937,7 +1974,7 @@ function MainApp({
 
   function openQuoteEntry(yard: SalvageYard) {
     if (yard.sourceCategory !== "used" && yard.sourceCategory !== "new") return;
-    const existingQuote = loggedYardQuotes.find((quote) => quote.yardId === yard.id);
+    const existingQuote = loggedYardQuotes[yard.id];
     setQuotePriceInput(
       existingQuote ? (existingQuote.priceCents / 100).toFixed(2) : "",
     );
@@ -1973,17 +2010,14 @@ function MainApp({
       partName: requestedPart,
       updatedAt: new Date().toISOString(),
     };
-    const updatedQuotes = [
-      ...loggedYardQuotes.filter((existing) => existing.yardId !== quote.yardId),
-      quote,
-    ];
-    setLoggedYardQuotes(updatedQuotes);
+    const updatedQuotes = { ...loggedYardQuotes, [quote.yardId]: quote };
+    setLoggedYardQuotes({ ...updatedQuotes });
     setIsSavingYardQuote(true);
     setQuoteEntryError("");
     try {
       await AsyncStorage.setItem(
         quoteStorageKey,
-        JSON.stringify(updatedQuotes),
+        JSON.stringify(Object.values(updatedQuotes)),
       );
       setQuoteStorageError("");
       setQuoteEntryYard(null);
@@ -2528,13 +2562,11 @@ function MainApp({
                   compared; sample prices below are not included.
                 </InfoNote>
                 {salvageYardSearch?.source === "google_places" ? (
-                  salvageYardSearch.yards
-                    .filter(
-                      (yard) =>
-                        yard.sourceCategory === "used" ||
-                        yard.sourceCategory === "new",
-                    )
-                    .map((yard) => (
+                  currentYardQuotes.map(({ yard, quote }) => {
+                    const isLowestQuote =
+                      quote !== undefined &&
+                      quote.priceCents === lowestLoggedQuoteCents;
+                    return (
                       <View key={yard.id} style={styles.quoteLogYardCard}>
                         <View style={styles.quoteLogYardInfo}>
                           <Text style={styles.quoteYard}>{yard.name}</Text>
@@ -2549,6 +2581,22 @@ function MainApp({
                               ? "Used parts"
                               : "New / Retail"}
                           </Text>
+                          {quote ? (
+                            <>
+                              <Text style={styles.loggedQuotePrice}>
+                                {(quote.priceCents / 100).toLocaleString("en-CA", {
+                                  style: "currency",
+                                  currency: "CAD",
+                                })}
+                              </Text>
+                              {isLowestQuote ? (
+                                <Text style={styles.cheapestQuoteBadge}>
+                                  Cheapest OEM Quote
+                                  {lowestLoggedQuoteCount > 1 ? " · tied" : ""}
+                                </Text>
+                              ) : null}
+                            </>
+                          ) : null}
                         </View>
                         <Pressable
                           accessibilityRole="button"
@@ -2561,15 +2609,14 @@ function MainApp({
                           ]}
                         >
                           <Text style={styles.addQuoteButtonText}>
-                            {loggedYardQuotes.some(
-                              (quote) => quote.yardId === yard.id,
-                            )
+                            {quote
                               ? "Update quote"
                               : "Add quote"}
                           </Text>
                         </Pressable>
                       </View>
-                    ))
+                    );
+                  })
                 ) : (
                   <View style={styles.noPartsCard}>
                     <Text style={styles.noPartsText}>
@@ -2581,60 +2628,19 @@ function MainApp({
                 {quoteStorageError ? (
                   <Text style={styles.quoteStorageError}>{quoteStorageError}</Text>
                 ) : null}
-                <View style={styles.loggedQuotesList}>
-                  {isLoadingYardQuotes ? (
-                    <View style={styles.quoteLoadingRow}>
-                      <ActivityIndicator color={colors.green} size="small" />
-                      <Text style={styles.quoteStorageError}>Loading saved quotes…</Text>
-                    </View>
-                  ) : sortedLoggedYardQuotes.length === 0 ? (
-                    <View style={styles.noPartsCard}>
-                      <Text style={styles.noPartsText}>
-                        No actual quotes entered yet. Add a yard’s reported price to compare.
-                      </Text>
-                    </View>
-                  ) : (
-                    sortedLoggedYardQuotes.map((quote) => {
-                      const isLowest =
-                        quote.priceCents === lowestLoggedQuoteCents;
-                      return (
-                        <View
-                          key={`${quote.vin}-${quote.partName}-${quote.yardId}`}
-                          style={[
-                            styles.loggedQuoteCard,
-                            isLowest && styles.loggedQuoteCardLowest,
-                          ]}
-                        >
-                          <View style={styles.loggedQuoteTop}>
-                            <View style={styles.loggedQuoteYardInfo}>
-                              <Text style={styles.quoteYard}>{quote.yardName}</Text>
-                              <Text style={styles.quoteDistance}>
-                                {quote.distanceKm.toFixed(1)} km away
-                              </Text>
-                              <Text style={styles.quoteRetailCategory}>
-                                {quote.sourceCategory === "used"
-                                  ? "Used parts"
-                                  : "New / Retail"}
-                              </Text>
-                            </View>
-                            <Text style={styles.loggedQuotePrice}>
-                              {(quote.priceCents / 100).toLocaleString("en-CA", {
-                                style: "currency",
-                                currency: "CAD",
-                              })}
-                            </Text>
-                          </View>
-                          {isLowest ? (
-                            <Text style={styles.cheapestQuoteBadge}>
-                              Cheapest OEM Quote
-                              {lowestLoggedQuoteCount > 1 ? " · tied" : ""}
-                            </Text>
-                          ) : null}
-                        </View>
-                      );
-                    })
-                  )}
-                </View>
+                {isLoadingYardQuotes ? (
+                  <View style={styles.quoteLoadingRow}>
+                    <ActivityIndicator color={colors.green} size="small" />
+                    <Text style={styles.quoteStorageError}>Loading saved quotes…</Text>
+                  </View>
+                ) : currentYardQuotes.length === 0 &&
+                  salvageYardSearch?.source === "google_places" ? (
+                  <View style={styles.noPartsCard}>
+                    <Text style={styles.noPartsText}>
+                      No actual quotes entered yet. Add a yard’s reported price to compare.
+                    </Text>
+                  </View>
+                ) : null}
 
                 <View style={styles.quoteHeadingRow}>
                   <View>
@@ -2761,10 +2767,10 @@ function MainApp({
               <Text style={styles.quoteModalBackText}>‹  Back</Text>
             </Pressable>
             <Text style={styles.quoteModalTitle}>
-              {loggedYardQuotes.some(
-                (quote) => quote.yardId === quoteEntryYard?.id,
-              )
-                ? "Update yard quote"
+              {quoteEntryYard
+                ? loggedYardQuotes[quoteEntryYard.id]
+                  ? "Update yard quote"
+                  : "Log a yard quote"
                 : "Log a yard quote"}
             </Text>
             <Text style={styles.quoteModalSubtitle}>Enter the price the yard gave you.</Text>
@@ -2815,9 +2821,7 @@ function MainApp({
                 title={
                   isSavingYardQuote
                     ? "Saving quote…"
-                    : loggedYardQuotes.some(
-                          (quote) => quote.yardId === quoteEntryYard.id,
-                        )
+                    : loggedYardQuotes[quoteEntryYard.id]
                       ? "Update quote"
                       : "Save quote"
                 }
