@@ -4,6 +4,7 @@ import { purchaseSubscription, restoreSubscription } from "./revenueCat";
 import type { PaidSubscriptionTier } from "./revenueCat";
 import {
   getKelownaFallbackYards,
+  isSalvageRelatedYard,
   searchSalvageYards,
 } from "./salvageYards";
 import type { SalvageYard, SalvageYardSearchResult } from "./salvageYards";
@@ -163,6 +164,20 @@ type YardSmsWebhookResponse =
 type YardSmsResult =
   | { status: "unconfigured" }
   | YardSmsWebhookResponse;
+
+type YardBroadcastStatus =
+  | "sending"
+  | "accepted"
+  | "replied"
+  | "manual"
+  | "manual_opened"
+  | "failed";
+
+type YardBroadcastUpdate = {
+  status: YardBroadcastStatus;
+  detail: string;
+  reply?: string;
+};
 
 // Expo public environment variables are bundled into the app; keep secrets on the server.
 const YARD_SMS_WEBHOOK_URL = process.env.EXPO_PUBLIC_YARD_SMS_WEBHOOK_URL?.trim() ?? "";
@@ -545,18 +560,30 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
 
 function SalvageYardsSection({
   onMessageYard,
+  onMessageAll,
   result,
   isLoading,
   selectedRadiusKm,
   onSelectRadiusKm,
 }: {
   onMessageYard: (yard: SalvageYard) => void;
+  onMessageAll: (yards: SalvageYard[]) => void;
   result: SalvageYardSearchResult | null;
   isLoading: boolean;
   selectedRadiusKm: number | null;
   onSelectRadiusKm: (radiusKm: number) => void;
 }) {
   const [radiusMenuOpen, setRadiusMenuOpen] = useState(false);
+  const [yardFilter, setYardFilter] = useState<"salvage" | "all">("salvage");
+  const [visibleYardCount, setVisibleYardCount] = useState(8);
+  const filteredYards =
+    result?.yards.filter(
+      (yard) => yardFilter === "all" || isSalvageRelatedYard(yard),
+    ) ?? [];
+
+  useEffect(() => {
+    setVisibleYardCount(8);
+  }, [selectedRadiusKm, yardFilter]);
 
   return (
     <View style={styles.availablePartsSection}>
@@ -579,6 +606,55 @@ function SalvageYardsSection({
           <Text style={styles.radiusDropdownArrow}>{radiusMenuOpen ? "⌃" : "⌄"}</Text>
         </Pressable>
       </View>
+      {selectedRadiusKm !== null ? (
+        <>
+          <View style={styles.yardCountRow}>
+            <Text style={styles.yardCountText}>
+              {isLoading
+                ? `Searching within ${selectedRadiusKm} km…`
+                : `${filteredYards.length} ${yardFilter === "salvage" ? "yards" : "shops"} within ${selectedRadiusKm} km`}
+            </Text>
+            {result?.source === "google_places" && filteredYards.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onMessageAll(filteredYards.slice(0, 5))}
+                style={({ pressed }) => [
+                  styles.messageAllButton,
+                  pressed && styles.buttonPressed,
+                ]}
+              >
+                <Text style={styles.messageAllButtonText}>Message all top 5</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <View style={styles.yardFilterRow}>
+            {([
+              ["salvage", "Salvage yards"],
+              ["all", "All auto parts"],
+            ] as const).map(([filter, label]) => (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: yardFilter === filter }}
+                key={filter}
+                onPress={() => setYardFilter(filter)}
+                style={[
+                  styles.yardFilterPill,
+                  yardFilter === filter && styles.yardFilterPillSelected,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.yardFilterText,
+                    yardFilter === filter && styles.yardFilterTextSelected,
+                  ]}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </>
+      ) : null}
       {radiusMenuOpen ? (
         <View style={styles.radiusDropdownOptions}>
           {salvageYardRadiusOptions.map((radiusKm) => (
@@ -616,11 +692,11 @@ function SalvageYardsSection({
             : result?.message ?? "Nearby yard results will appear here."}
       </Text>
       {selectedRadiusKm !== null
-        ? result?.yards.map((yard) => (
+        ? filteredYards.slice(0, visibleYardCount).map((yard) => (
             <View key={yard.id} style={styles.nearbyYardCard}>
               <View style={styles.nearbyYardTop}>
                 <Text style={styles.nearbyYardName}>{yard.name}</Text>
-                {result.source === "google_places" ? (
+                {result?.source === "google_places" ? (
                   <Text style={styles.nearbyYardDistance}>
                     {yard.distanceKm.toFixed(1)} km
                     {yard.distanceSource === "straight_line" ? " straight-line" : ""}
@@ -640,6 +716,19 @@ function SalvageYardsSection({
             </View>
           ))
         : null}
+      {selectedRadiusKm !== null &&
+      !isLoading &&
+      filteredYards.length > visibleYardCount ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setVisibleYardCount(filteredYards.length)}
+          style={styles.showMoreYardsButton}
+        >
+          <Text style={styles.showMoreYardsText}>
+            Show {filteredYards.length - visibleYardCount} more
+          </Text>
+        </Pressable>
+      ) : null}
       {result?.source === "kelowna_fallback" ? (
         <Text style={styles.nearbyYardDisclaimer}>
           Fallback examples only; these are not verified business listings.
@@ -1595,6 +1684,15 @@ function MainApp({
   const [yardChatStatuses, setYardChatStatuses] = useState<
     Record<string, YardChatStatus>
   >({});
+  const [broadcastModalVisible, setBroadcastModalVisible] = useState(false);
+  const [broadcastTargets, setBroadcastTargets] = useState<SalvageYard[]>([]);
+  const [broadcastPart, setBroadcastPart] = useState("");
+  const [broadcastOtherPart, setBroadcastOtherPart] = useState("");
+  const [broadcastDetails, setBroadcastDetails] = useState("");
+  const [broadcastSubmitted, setBroadcastSubmitted] = useState(false);
+  const [broadcastStatuses, setBroadcastStatuses] = useState<
+    Record<string, YardBroadcastUpdate>
+  >({});
   const vinRef = useRef(vin);
   const decodeRequestId = useRef(0);
   const yardSearchRequestId = useRef(0);
@@ -1703,6 +1801,133 @@ function MainApp({
       condition: matchingPart?.condition ?? "Not specified",
       status: matchingPart?.status ?? "On Hold",
     });
+  }
+
+  function openYardBroadcast(yards: SalvageYard[]) {
+    setBroadcastTargets(yards.slice(0, 5));
+    setBroadcastPart(part === "Other" ? "Other" : requestedPart);
+    setBroadcastOtherPart(part === "Other" ? otherPart : "");
+    setBroadcastDetails(details);
+    setBroadcastStatuses({});
+    setBroadcastSubmitted(false);
+    setBroadcastModalVisible(true);
+  }
+
+  function updateBroadcastYard(yardId: string, update: YardBroadcastUpdate) {
+    setBroadcastStatuses((current) => ({ ...current, [yardId]: update }));
+  }
+
+  async function submitYardBroadcast() {
+    const partName =
+      broadcastPart === "Other" ? broadcastOtherPart.trim() : broadcastPart.trim();
+    if (!partName || broadcastTargets.length === 0) return;
+
+    setBroadcastSubmitted(true);
+    const vehicleName = `${decodedVehicle?.year ?? year} ${decodedVehicle?.make ?? make} ${decodedVehicle?.model ?? model}`
+      .replace(/\s+/g, " ")
+      .trim();
+    const message = [
+      `OEM replacement part request for ${partName}.`,
+      vehicleName ? `Vehicle: ${vehicleName}.` : "",
+      `VIN: ${decodedVehicle?.vin ?? vin}.`,
+      broadcastDetails.trim() ? `Damage details: ${broadcastDetails.trim()}.` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    if (!smsWebhookConfigured) {
+      const hasPhone = (yard: SalvageYard) => Boolean(yard.phoneNumber?.trim());
+      setBroadcastStatuses(
+        Object.fromEntries(
+          broadcastTargets.map((yard) => [
+            yard.id,
+            {
+              status: "manual" as const,
+              detail: hasPhone(yard)
+                ? "Manual SMS required; no eligible SMS webhook dispatch is configured."
+                : "Manual contact required; no phone number is listed for this yard.",
+            },
+          ]),
+        ),
+      );
+      return;
+    }
+
+    setBroadcastStatuses(
+      Object.fromEntries(
+        broadcastTargets.map((yard) => [
+          yard.id,
+          { status: "sending" as const, detail: "Submitting request to the SMS webhook…" },
+        ]),
+      ),
+    );
+    await Promise.all(
+      broadcastTargets.map(async (yard) => {
+        const inquiry: YardSmsInquiry = {
+          vin: decodedVehicle?.vin ?? vin,
+          partName,
+          yardId: yard.id,
+          priceCad: 0,
+          distanceKm: yard.distanceKm,
+          message,
+        };
+        const response = await sendYardSmsInquiry(inquiry);
+        if (response.status === "live_agent") {
+          updateBroadcastYard(yard.id, {
+            status: "replied",
+            detail: "A reply was received through the configured webhook.",
+            reply: response.reply,
+          });
+        } else if (response.status === "connecting_sms") {
+          updateBroadcastYard(yard.id, {
+            status: "accepted",
+            detail: "Webhook acknowledged; delivery to the yard is not confirmed.",
+          });
+        } else if (response.status === "unconfigured") {
+          updateBroadcastYard(yard.id, {
+            status: "manual",
+            detail: yard.phoneNumber
+              ? "Manual SMS required; no webhook is configured."
+              : "Manual contact required; no phone number is listed for this yard.",
+          });
+        } else {
+          updateBroadcastYard(yard.id, {
+            status: "failed",
+            detail: "No webhook confirmation received. Use manual SMS if available.",
+          });
+        }
+      }),
+    );
+  }
+
+  async function openBroadcastSms(yard: SalvageYard) {
+    const phoneNumber = yard.phoneNumber?.replace(/[^\d+]/g, "");
+    if (!phoneNumber) {
+      Alert.alert("No phone number listed", `Google Places did not provide a number for ${yard.name}.`);
+      return;
+    }
+    const partName =
+      broadcastPart === "Other" ? broadcastOtherPart.trim() : broadcastPart.trim();
+    const message = [
+      `OEM replacement part request for ${partName}.`,
+      `Vehicle: ${decodedVehicle?.year ?? year} ${decodedVehicle?.make ?? make} ${decodedVehicle?.model ?? model}.`,
+      `VIN: ${decodedVehicle?.vin ?? vin}.`,
+      broadcastDetails.trim() ? `Damage details: ${broadcastDetails.trim()}.` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const separator = Platform.OS === "ios" ? "&" : "?";
+    try {
+      await Linking.openURL(
+        `sms:${phoneNumber}${separator}body=${encodeURIComponent(message)}`,
+      );
+      updateBroadcastYard(yard.id, {
+        status: "manual_opened",
+        detail: "SMS composer opened; send it there to contact this yard.",
+      });
+    } catch {
+      Alert.alert("Unable to open SMS", `Please contact ${yard.name} manually.`);
+    }
   }
 
   async function callYard(listing: AvailablePart) {
@@ -2051,6 +2276,7 @@ function MainApp({
                         <SalvageYardsSection
                           isLoading={isSearchingSalvageYards}
                           onMessageYard={openYardChat}
+                          onMessageAll={openYardBroadcast}
                           onSelectRadiusKm={selectYardRadius}
                           result={salvageYardSearch}
                           selectedRadiusKm={selectedYardRadiusKm}
@@ -2283,6 +2509,160 @@ function MainApp({
             status={yardChatStatuses[activeChatPart.id] ?? "bot"}
           />
         ) : null}
+      </Modal>
+      <Modal
+        animationType="slide"
+        onRequestClose={() => setBroadcastModalVisible(false)}
+        visible={broadcastModalVisible}
+      >
+        <SafeAreaView style={styles.broadcastSafeArea}>
+          <View style={styles.broadcastHeader}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setBroadcastModalVisible(false)}
+              style={styles.broadcastCloseButton}
+            >
+              <Text style={styles.broadcastCloseText}>‹  Back</Text>
+            </Pressable>
+            <Text style={styles.broadcastTitle}>Message the closest yards</Text>
+            <Text style={styles.broadcastSubtitle}>
+              Review your VIN and part request before contacting up to five nearby businesses.
+            </Text>
+          </View>
+          <ScrollView
+            contentContainerStyle={styles.broadcastContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={styles.broadcastRequestCard}>
+              <Text style={styles.eyebrow}>VEHICLE REQUEST</Text>
+              <Text style={styles.broadcastVin}>VIN {decodedVehicle?.vin ?? vin}</Text>
+              <Text style={styles.broadcastVehicle}>
+                {decodedVehicle?.year ?? year} {decodedVehicle?.make ?? make}{" "}
+                {decodedVehicle?.model ?? model}
+              </Text>
+            </View>
+            <Text style={styles.sectionLabel}>OEM part needed</Text>
+            <View style={styles.broadcastPartOptions}>
+              {parts.map((item) => (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: broadcastPart === item }}
+                  key={item}
+                  onPress={() => setBroadcastPart(item)}
+                  style={[
+                    styles.yardFilterPill,
+                    broadcastPart === item && styles.yardFilterPillSelected,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.yardFilterText,
+                      broadcastPart === item && styles.yardFilterTextSelected,
+                    ]}
+                  >
+                    {item}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {broadcastPart === "Other" ? (
+              <TextInput
+                accessibilityLabel="Other OEM part needed"
+                onChangeText={setBroadcastOtherPart}
+                placeholder="e.g. side mirror"
+                placeholderTextColor={colors.muted}
+                style={styles.input}
+                value={broadcastOtherPart}
+              />
+            ) : null}
+            <TextInput
+              accessibilityLabel="Broadcast request damage details"
+              multiline
+              onChangeText={setBroadcastDetails}
+              placeholder="Optional damage details"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, styles.broadcastDetailsInput]}
+              textAlignVertical="top"
+              value={broadcastDetails}
+            />
+            {!broadcastSubmitted ? (
+              <View style={styles.broadcastRecipientPreview}>
+                <Text style={styles.sectionLabel}>Recipients · closest first</Text>
+                {broadcastTargets.map((yard) => (
+                  <View key={yard.id} style={styles.broadcastRecipientRow}>
+                    <Text style={styles.broadcastYardName}>{yard.name}</Text>
+                    <Text style={styles.nearbyYardDistance}>
+                      {yard.distanceKm.toFixed(1)} km
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            <InfoNote>
+              {smsWebhookConfigured
+                ? "Each request is sent to the configured webhook separately. A webhook acknowledgment does not confirm delivery to a yard."
+                : "No eligible SMS webhook dispatch is configured. You can open a prefilled SMS composer for each yard with a listed phone number; you must send it there."}
+            </InfoNote>
+            {!broadcastSubmitted ? (
+              <PrimaryButton
+                disabled={
+                  !broadcastPart ||
+                  (broadcastPart === "Other" && !broadcastOtherPart.trim())
+                }
+                onPress={() => void submitYardBroadcast()}
+                title={
+                  smsWebhookConfigured
+                    ? `Send request to ${broadcastTargets.length} yards`
+                    : `Prepare ${broadcastTargets.length} yard messages`
+                }
+              />
+            ) : (
+              <View style={styles.broadcastStatusList}>
+                {broadcastTargets.map((yard) => {
+                  const update = broadcastStatuses[yard.id];
+                  const statusLabel =
+                    update?.status === "sending"
+                      ? "Submitting"
+                      : update?.status === "accepted"
+                        ? "Webhook acknowledged"
+                        : update?.status === "replied"
+                          ? "Reply received"
+                          : update?.status === "manual_opened"
+                            ? "SMS composer opened"
+                            : update?.status === "failed"
+                              ? "Not confirmed"
+                              : update?.status === "manual"
+                                ? "Manual contact"
+                                : "Preparing";
+                  return (
+                    <View key={yard.id} style={styles.broadcastYardStatus}>
+                      <View style={styles.broadcastYardStatusTop}>
+                        <Text style={styles.broadcastYardName}>{yard.name}</Text>
+                        <Text style={styles.broadcastStatusLabel}>{statusLabel}</Text>
+                      </View>
+                      <Text style={styles.broadcastStatusDetail}>
+                        {update?.detail ?? "Preparing request…"}
+                      </Text>
+                      {update?.reply ? (
+                        <Text style={styles.broadcastReply}>{update.reply}</Text>
+                      ) : null}
+                      {(update?.status === "manual" || update?.status === "failed") &&
+                      yard.phoneNumber ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void openBroadcastSms(yard)}
+                          style={styles.broadcastSmsButton}
+                        >
+                          <Text style={styles.broadcastSmsButtonText}>Open SMS</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </ScrollView>
+        </SafeAreaView>
       </Modal>
     </SafeAreaView>
   );
@@ -2651,6 +3031,45 @@ const styles = StyleSheet.create({
   vinErrorText: { color: "#78513F", fontSize: 11, lineHeight: 16 },
   availablePartsSection: { marginTop: 8, marginBottom: 18 },
   nearbyYardsMessage: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginBottom: 9 },
+  yardCountRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 36,
+    marginBottom: 7,
+  },
+  yardCountText: { color: colors.muted, fontSize: 10, fontWeight: "600", flex: 1 },
+  messageAllButton: {
+    minHeight: 34,
+    justifyContent: "center",
+    borderRadius: 9,
+    backgroundColor: colors.greenPale,
+    paddingHorizontal: 10,
+  },
+  messageAllButtonText: { color: colors.green, fontSize: 9, fontWeight: "900" },
+  yardFilterRow: { flexDirection: "row", gap: 7, marginBottom: 9 },
+  yardFilterPill: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  yardFilterPillSelected: { borderColor: colors.green, backgroundColor: colors.greenPale },
+  yardFilterText: { color: colors.inkSoft, fontSize: 9, fontWeight: "700" },
+  yardFilterTextSelected: { color: colors.green, fontWeight: "900" },
+  showMoreYardsButton: {
+    minHeight: 38,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+    marginBottom: 8,
+  },
+  showMoreYardsText: { color: colors.green, fontSize: 10, fontWeight: "800" },
   radiusDropdownButton: {
     minHeight: 36,
     flexDirection: "row",
@@ -2820,6 +3239,67 @@ const styles = StyleSheet.create({
     marginTop: 11,
   },
   messageYardButtonText: { color: colors.white, fontSize: 11, fontWeight: "800" },
+  broadcastSafeArea: { flex: 1, backgroundColor: colors.paper },
+  broadcastHeader: {
+    backgroundColor: colors.ink,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 18,
+  },
+  broadcastCloseButton: { alignSelf: "flex-start", paddingVertical: 6, paddingRight: 12 },
+  broadcastCloseText: { color: "#CBD6DC", fontSize: 11, fontWeight: "700" },
+  broadcastTitle: { color: colors.white, fontSize: 21, fontWeight: "800", marginTop: 8 },
+  broadcastSubtitle: { color: "#CBD6DC", fontSize: 11, lineHeight: 16, marginTop: 6 },
+  broadcastContent: { padding: 18, paddingBottom: 32 },
+  broadcastRequestCard: {
+    borderWidth: 1,
+    borderColor: "#E1EBE6",
+    borderRadius: 12,
+    backgroundColor: "#F8FBF9",
+    padding: 13,
+    marginBottom: 16,
+  },
+  broadcastVin: { color: colors.inkSoft, fontSize: 10, marginTop: 6 },
+  broadcastVehicle: { color: colors.ink, fontSize: 13, fontWeight: "800", marginTop: 4 },
+  broadcastPartOptions: { flexDirection: "row", flexWrap: "wrap", gap: 7, marginBottom: 10 },
+  broadcastDetailsInput: { minHeight: 78, marginTop: 10, marginBottom: 12, paddingTop: 11 },
+  broadcastRecipientPreview: { marginBottom: 12 },
+  broadcastRecipientRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
+    paddingVertical: 8,
+  },
+  broadcastStatusList: { gap: 8, marginTop: 3 },
+  broadcastYardStatus: {
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+    padding: 12,
+  },
+  broadcastYardStatusTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  broadcastYardName: { color: colors.ink, fontSize: 11, fontWeight: "800", flex: 1 },
+  broadcastStatusLabel: { color: colors.green, fontSize: 8, fontWeight: "900" },
+  broadcastStatusDetail: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 6 },
+  broadcastReply: { color: colors.ink, fontSize: 10, lineHeight: 15, marginTop: 6 },
+  broadcastSmsButton: {
+    alignSelf: "flex-start",
+    borderRadius: 8,
+    backgroundColor: colors.greenPale,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginTop: 9,
+  },
+  broadcastSmsButtonText: { color: colors.green, fontSize: 9, fontWeight: "800" },
   chatSafeArea: { flex: 1, backgroundColor: colors.paper },
   chatPage: { flex: 1, backgroundColor: colors.paper },
   chatHeader: {

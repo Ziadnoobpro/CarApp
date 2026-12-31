@@ -5,6 +5,8 @@ export type SalvageYard = {
   distanceKm: number;
   distanceSource?: "driving_route" | "straight_line";
   phoneNumber?: string;
+  types?: string[];
+  primaryType?: string;
 };
 
 export type SalvageYardSearchResult = {
@@ -44,6 +46,29 @@ const kelownaFallbackYards: SalvageYard[] = [
     distanceKm: 19.8,
   },
 ];
+
+const salvageRelatedPatterns = [
+  /\bsalvage\b/,
+  /\brecycl(?:er|ers|ing)\b/,
+  /\bwreck(?:er|ers|ing)?\b/,
+  /\bpick\b/,
+  /\bpull\b/,
+  /\bused\s+auto\s+parts\b/,
+  /\bauto\s+wreckers?\b/,
+  /\bjunkyards?\b/,
+];
+
+export function isSalvageRelatedYard(yard: SalvageYard) {
+  const searchableText = [
+    yard.name,
+    ...(yard.types ?? []),
+    yard.primaryType ?? "",
+  ]
+    .join(" ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ");
+  return salvageRelatedPatterns.some((pattern) => pattern.test(searchableText));
+}
 
 function distanceInKm(from: Coordinates, to: Coordinates) {
   const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
@@ -169,7 +194,7 @@ export async function searchSalvageYards(
               "Content-Type": "application/json",
               "X-Goog-Api-Key": apiKey,
               "X-Goog-FieldMask":
-                "places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,nextPageToken",
+                "places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.types,places.primaryType,nextPageToken",
             },
             body: JSON.stringify({
               textQuery,
@@ -259,6 +284,12 @@ export async function searchSalvageYards(
           ...(typeof record.nationalPhoneNumber === "string"
             ? { phoneNumber: record.nationalPhoneNumber }
             : {}),
+          ...(Array.isArray(record.types)
+            ? { types: record.types.filter((type): type is string => typeof type === "string") }
+            : {}),
+          ...(typeof record.primaryType === "string"
+            ? { primaryType: record.primaryType }
+            : {}),
         },
       ];
       },
@@ -290,6 +321,8 @@ export async function searchSalvageYards(
           distanceKm,
           distanceSource: drivingDistanceKm === null ? "straight_line" as const : "driving_route" as const,
           ...(yard.phoneNumber ? { phoneNumber: yard.phoneNumber } : {}),
+          ...(yard.types ? { types: yard.types } : {}),
+          ...(yard.primaryType ? { primaryType: yard.primaryType } : {}),
         };
       }
     }
