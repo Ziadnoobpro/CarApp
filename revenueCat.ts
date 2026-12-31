@@ -72,7 +72,9 @@ export async function purchaseSubscription(
   tier: PaidSubscriptionTier,
 ): Promise<RevenueCatPurchaseResult> {
   const setup = await configureRevenueCat();
-  if ("error" in setup) return { status: "unavailable", message: setup.error };
+  if ("error" in setup && typeof setup.error === "string") {
+    return { status: "unavailable", message: setup.error };
+  }
 
   try {
     const offerings = await setup.purchases.getOfferings();
@@ -108,7 +110,9 @@ export async function purchaseSubscription(
 
 export async function restoreSubscription(): Promise<RevenueCatRestoreResult> {
   const setup = await configureRevenueCat();
-  if ("error" in setup) return { status: "unavailable", message: setup.error };
+  if ("error" in setup && typeof setup.error === "string") {
+    return { status: "unavailable", message: setup.error };
+  }
 
   try {
     const customerInfo = await setup.purchases.restorePurchases();

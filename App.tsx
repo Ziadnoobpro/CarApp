@@ -1,6 +1,12 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Location from "expo-location";
 import { purchaseSubscription, restoreSubscription } from "./revenueCat";
 import type { PaidSubscriptionTier } from "./revenueCat";
+import {
+  getKelownaFallbackYards,
+  searchSalvageYards,
+} from "./salvageYards";
+import type { SalvageYardSearchResult } from "./salvageYards";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -659,6 +665,49 @@ function AvailablePartsSection({
   );
 }
 
+function NearbySalvageYardsSection({
+  result,
+  isLoading,
+}: {
+  result: SalvageYardSearchResult | null;
+  isLoading: boolean;
+}) {
+  return (
+    <View style={styles.nearbyYardsSection}>
+      <View style={styles.availablePartsHeading}>
+        <View>
+          <Text style={styles.eyebrow}>LOCAL SEARCH</Text>
+          <Text style={styles.availablePartsTitle}>Nearby Salvage Yards</Text>
+        </View>
+        {isLoading ? (
+          <ActivityIndicator color={colors.green} size="small" />
+        ) : null}
+      </View>
+      <Text style={styles.nearbyYardsMessage}>
+        {isLoading
+          ? "Checking location and searching nearby yards…"
+          : result?.message ?? "Nearby yard results will appear here."}
+      </Text>
+      {result?.yards.map((yard) => (
+        <View key={yard.id} style={styles.nearbyYardCard}>
+          <View style={styles.nearbyYardCopy}>
+            <Text style={styles.nearbyYardName}>{yard.name}</Text>
+            <Text style={styles.nearbyYardAddress}>{yard.address}</Text>
+          </View>
+          <Text style={styles.nearbyYardDistance}>
+            {yard.distanceKm.toFixed(1)} km
+          </Text>
+        </View>
+      ))}
+      {result?.source === "kelowna_fallback" ? (
+        <Text style={styles.nearbyYardDisclaimer}>
+          Fallback examples only; these are not verified business listings.
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 function YardChatScreen({
   part,
   messages,
@@ -710,7 +759,7 @@ function YardChatScreen({
 
   return (
     <SafeAreaView style={styles.chatSafeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+      <StatusBar barStyle="light-content" />
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={styles.flex}
@@ -917,7 +966,7 @@ function SubscriptionPaywall({
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+      <StatusBar barStyle="light-content" />
       <ScrollView
         contentContainerStyle={styles.paywallScroll}
         keyboardShouldPersistTaps="handled"
@@ -1226,7 +1275,7 @@ export default function App() {
   if (storageState === "loading") {
     return (
       <SafeAreaView style={styles.startupScreen}>
-        <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+        <StatusBar barStyle="light-content" />
         <ActivityIndicator color={colors.green} size="large" />
         <Text style={styles.startupText}>Getting PartScout ready…</Text>
       </SafeAreaView>
@@ -1236,7 +1285,7 @@ export default function App() {
   if (storageState === "error") {
     return (
       <SafeAreaView style={styles.startupScreen}>
-        <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+        <StatusBar barStyle="light-content" />
         <Text style={styles.cardTitle}>We couldn’t open PartScout.</Text>
         <Text style={styles.cardIntro}>{storageError}</Text>
         <PrimaryButton onPress={() => setLoadAttempt((attempt) => attempt + 1)} title="Try again" />
@@ -1338,7 +1387,7 @@ function Onboarding({
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+      <StatusBar barStyle="light-content" />
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={styles.flex}
@@ -1585,6 +1634,9 @@ function MainApp({
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [vin, setVin] = useState("");
   const [decodedVehicle, setDecodedVehicle] = useState<DecodedVehicle | null>(null);
+  const [salvageYardSearch, setSalvageYardSearch] =
+    useState<SalvageYardSearchResult | null>(null);
+  const [isSearchingSalvageYards, setIsSearchingSalvageYards] = useState(false);
   const [isDecodingVin, setIsDecodingVin] = useState(false);
   const [vinDecodeError, setVinDecodeError] = useState("");
   const [year, setYear] = useState("");
@@ -1601,6 +1653,7 @@ function MainApp({
   >({});
   const vinRef = useRef(vin);
   const decodeRequestId = useRef(0);
+  const yardSearchRequestId = useRef(0);
   const decodeController = useRef<AbortController | null>(null);
   const messageId = useRef(0);
   const driverSendCounts = useRef<Record<string, number>>({});
@@ -1776,11 +1829,55 @@ function MainApp({
     decodeController.current = null;
     setVin(nextVin);
     setDecodedVehicle(null);
+    yardSearchRequestId.current += 1;
+    setSalvageYardSearch(null);
+    setIsSearchingSalvageYards(false);
     setIsDecodingVin(false);
     setVinDecodeError("");
     setYear("");
     setMake("");
     setModel("");
+  }
+
+  async function loadNearbySalvageYards() {
+    const requestId = ++yardSearchRequestId.current;
+    setIsSearchingSalvageYards(true);
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (yardSearchRequestId.current !== requestId) return;
+      if (permission.status !== "granted") {
+        setSalvageYardSearch(
+          getKelownaFallbackYards(
+            "Location permission was denied; showing Kelowna example yards.",
+          ),
+        );
+        return;
+      }
+
+      const position = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      if (yardSearchRequestId.current !== requestId) return;
+      const result = await searchSalvageYards({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      });
+      if (yardSearchRequestId.current === requestId) {
+        setSalvageYardSearch(result);
+      }
+    } catch {
+      if (yardSearchRequestId.current === requestId) {
+        setSalvageYardSearch(
+          getKelownaFallbackYards(
+            "Location or Google Places search failed; showing Kelowna example yards.",
+          ),
+        );
+      }
+    } finally {
+      if (yardSearchRequestId.current === requestId) {
+        setIsSearchingSalvageYards(false);
+      }
+    }
   }
 
   async function decodeVin() {
@@ -1833,6 +1930,7 @@ function MainApp({
       setYear(vehicle.year);
       setMake(vehicle.make);
       setModel(vehicle.model);
+      void loadNearbySalvageYards();
     } catch (error) {
       if (decodeRequestId.current !== requestId || vinRef.current !== requestVin) return;
       if (error instanceof Error && error.name === "AbortError") return;
@@ -1879,7 +1977,7 @@ function MainApp({
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="light-content" backgroundColor={colors.ink} />
+      <StatusBar barStyle="light-content" />
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={styles.flex}
@@ -1900,7 +1998,7 @@ function MainApp({
 
             {step < 3 ? (
               <>
-                <Progress step={step} />
+                <Progress step={step === 1 ? 1 : 2} />
                 {step === 1 ? (
                   <View style={styles.card}>
                     <View style={styles.cardEyebrowRow}>
@@ -1975,6 +2073,10 @@ function MainApp({
                       <>
                         <VehicleDetailsCard vehicle={decodedVehicle} />
                         <AvailablePartsSection onMessageYard={setActiveChatPart} />
+                        <NearbySalvageYardsSection
+                          isLoading={isSearchingSalvageYards}
+                          result={salvageYardSearch}
+                        />
                       </>
                     ) : null}
 
@@ -2581,6 +2683,23 @@ const styles = StyleSheet.create({
   },
   vinErrorText: { color: "#78513F", fontSize: 11, lineHeight: 16 },
   availablePartsSection: { marginTop: 8, marginBottom: 18 },
+  nearbyYardsSection: { marginTop: 2, marginBottom: 18 },
+  nearbyYardsMessage: { color: colors.inkSoft, fontSize: 10, lineHeight: 15, marginBottom: 9 },
+  nearbyYardCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: colors.white,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: 12,
+    marginBottom: 7,
+  },
+  nearbyYardCopy: { flex: 1, paddingRight: 8 },
+  nearbyYardName: { color: colors.ink, fontSize: 11, fontWeight: "800" },
+  nearbyYardAddress: { color: colors.inkSoft, fontSize: 9, lineHeight: 13, marginTop: 4 },
+  nearbyYardDistance: { color: colors.green, fontSize: 10, fontWeight: "900" },
+  nearbyYardDisclaimer: { color: colors.muted, fontSize: 8, lineHeight: 12, marginTop: 3 },
   availablePartsHeading: {
     flexDirection: "row",
     justifyContent: "space-between",
