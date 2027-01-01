@@ -13,6 +13,7 @@ import {
   ActivityIndicator,
   Animated,
   Alert,
+  Dimensions,
   Easing,
   KeyboardAvoidingView,
   Linking,
@@ -155,6 +156,7 @@ type LoggedYardQuote = {
   vin: string;
   partName: string;
   updatedAt: string;
+  source?: "yard_reported" | "simulated_demo";
 };
 
 type YardChatStatus = "bot" | "connecting_sms" | "live_agent" | "no_reply";
@@ -163,7 +165,21 @@ type YardChatMessage = {
   id: number;
   sender: "driver" | "yard";
   text: string;
-  kind?: "connection" | "typing" | "agent-reply" | "bot-ack";
+  kind?: "connection" | "typing" | "agent-reply" | "bot-ack" | "simulated-reply";
+};
+
+type YardRequestThread = {
+  storageKey: string;
+  vin: string;
+  yardId: string;
+  yardName: string;
+  partName: string;
+  vehicleName: string;
+  status: "awaiting_reply" | "replied";
+  deliveryMode: "local_demo" | "sms_webhook";
+  messages: YardChatMessage[];
+  demoPriceCad?: number;
+  updatedAt: string;
 };
 
 type YardSmsInquiry = {
@@ -287,6 +303,7 @@ const availableParts: AvailablePart[] = [
 
 const ONBOARDING_STORAGE_KEY = "partscout:onboarding:v1";
 const YARD_QUOTES_STORAGE_KEY = "partscout:yard-quotes:v1";
+const YARD_REQUEST_THREAD_PREFIX = "partscout:yard-request:v1";
 const referralOptions = ["TikTok", "Instagram", "Friend", "Google/App Store", "Other"];
 const interestOptions = [
   "Repairing after a crash",
@@ -571,6 +588,9 @@ function isLoggedYardQuote(value: unknown): value is LoggedYardQuote {
     typeof quote.vin === "string" &&
     typeof quote.partName === "string" &&
     typeof quote.updatedAt === "string" &&
+    (quote.source === undefined ||
+      quote.source === "yard_reported" ||
+      quote.source === "simulated_demo") &&
     (quote.distanceSource === undefined ||
       quote.distanceSource === "driving_route" ||
       quote.distanceSource === "straight_line")
@@ -592,6 +612,53 @@ function sortLoggedYardQuotes(quotes: LoggedYardQuote[]) {
 
 function getLowestLoggedQuoteCents(quotes: LoggedYardQuote[]) {
   return quotes.length > 0 ? Math.min(...quotes.map((quote) => quote.priceCents)) : null;
+}
+
+function buildYardRequestStorageKey(vin: string, partName: string, yardId: string) {
+  return `${YARD_REQUEST_THREAD_PREFIX}:${encodeURIComponent(vin)}:${encodeURIComponent(partName.toLowerCase())}:${encodeURIComponent(yardId)}`;
+}
+
+function isYardRequestThread(value: unknown): value is YardRequestThread {
+  if (!value || typeof value !== "object") return false;
+  const thread = value as Record<string, unknown>;
+  return (
+    typeof thread.storageKey === "string" &&
+    typeof thread.vin === "string" &&
+    typeof thread.yardId === "string" &&
+    typeof thread.yardName === "string" &&
+    typeof thread.partName === "string" &&
+    typeof thread.vehicleName === "string" &&
+    (thread.status === "awaiting_reply" || thread.status === "replied") &&
+    (thread.deliveryMode === "local_demo" ||
+      thread.deliveryMode === "sms_webhook") &&
+    Array.isArray(thread.messages) &&
+    thread.messages.every(
+      (message) =>
+        typeof message === "object" &&
+        message !== null &&
+        typeof (message as Record<string, unknown>).id === "number" &&
+        ((message as Record<string, unknown>).sender === "driver" ||
+          (message as Record<string, unknown>).sender === "yard") &&
+        typeof (message as Record<string, unknown>).text === "string",
+    ) &&
+    typeof thread.updatedAt === "string" &&
+    (thread.demoPriceCad === undefined ||
+      (typeof thread.demoPriceCad === "number" &&
+        Number.isFinite(thread.demoPriceCad) &&
+        thread.demoPriceCad > 0))
+  );
+}
+
+function getSimulatedYardReply(partName: string, yardId: string) {
+  const seed = `${yardId}:${partName.toLowerCase()}`.split("").reduce(
+    (total, character) => total + character.charCodeAt(0),
+    0,
+  );
+  const priceCad = 125 + (seed % 276) + (seed % 2) * 0.5;
+  return {
+    priceCad,
+    text: `Demo reply (simulated): ${partName} appears to be in stock as a used OEM part for $${priceCad.toFixed(2)} CAD. Please confirm price, condition, and fitment directly with the yard.`,
+  };
 }
 
 function InfoNote({ children }: { children: string }) {
@@ -642,6 +709,12 @@ function VehicleDetailsCard({ vehicle }: { vehicle: DecodedVehicle }) {
 function SalvageYardsSection({
   onMessageYard,
   onCallYard,
+  onAutoRequest,
+  onOpenRequest,
+  requestThreads,
+  requestingThreadKeys,
+  requestErrors,
+  getRequestThreadKey,
   result,
   isLoading,
   selectedRadiusKm,
@@ -649,6 +722,12 @@ function SalvageYardsSection({
 }: {
   onMessageYard: (yard: SalvageYard) => void;
   onCallYard: (yard: SalvageYard) => void;
+  onAutoRequest: (yard: SalvageYard) => void;
+  onOpenRequest: (thread: YardRequestThread) => void;
+  requestThreads: Record<string, YardRequestThread>;
+  requestingThreadKeys: Record<string, boolean>;
+  requestErrors: Record<string, string>;
+  getRequestThreadKey: (yard: SalvageYard) => string;
   result: SalvageYardSearchResult | null;
   isLoading: boolean;
   selectedRadiusKm: number | null;
@@ -774,6 +853,8 @@ function SalvageYardsSection({
               result?.source === "google_places"
                 ? yard.phoneNumber?.trim()
                 : undefined;
+            const threadKey = getRequestThreadKey(yard);
+            const thread = requestThreads[threadKey];
             return (
               <View key={yard.id} style={styles.nearbyYardCard}>
                 <View style={styles.nearbyYardTop}>
@@ -824,6 +905,60 @@ function SalvageYardsSection({
                     <Text style={styles.messageYardButtonText}>Message yard</Text>
                   </Pressable>
                 </View>
+                {thread ? (
+                  <View style={styles.requestSentPanel}>
+                    <Text style={styles.requestSentText}>
+                      {thread.deliveryMode === "local_demo"
+                        ? thread.status === "replied"
+                          ? "Demo request · Simulated reply received"
+                          : "Demo request · Awaiting simulated reply"
+                        : requestErrors[threadKey]
+                          ? "Not sent · device storage failed"
+                        : thread.status === "replied"
+                          ? "Request Sent · Reply received"
+                          : "Request Sent · Awaiting reply"}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => onOpenRequest(thread)}
+                      style={styles.openRequestButton}
+                    >
+                      <Text style={styles.openRequestButtonText}>
+                        Open conversation
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={Boolean(requestingThreadKeys[threadKey])}
+                    onPress={() => onAutoRequest(yard)}
+                    style={({ pressed }) => [
+                      styles.autoRequestButton,
+                      requestingThreadKeys[threadKey] && styles.buttonDisabled,
+                      pressed &&
+                        !requestingThreadKeys[threadKey] &&
+                        styles.buttonPressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.autoRequestButtonText,
+                        requestingThreadKeys[threadKey] &&
+                          styles.buttonDisabledText,
+                      ]}
+                    >
+                      {requestingThreadKeys[threadKey]
+                        ? "Sending request…"
+                        : "Auto Request · no typing"}
+                    </Text>
+                  </Pressable>
+                )}
+                {requestErrors[threadKey] ? (
+                  <Text style={styles.requestErrorText}>
+                    {requestErrors[threadKey]}
+                  </Text>
+                ) : null}
               </View>
             );
           })
@@ -855,6 +990,9 @@ function YardChatScreen({
   initialMessage,
   messages,
   status,
+  isRequestThread,
+  demoPriceCad,
+  onLogDemoPrice,
   smsEnabled,
   smsWebhookConfigured,
   onClose,
@@ -866,6 +1004,9 @@ function YardChatScreen({
   initialMessage: string;
   messages: YardChatMessage[];
   status: YardChatStatus;
+  isRequestThread: boolean;
+  demoPriceCad?: number;
+  onLogDemoPrice: () => void;
   smsEnabled: boolean;
   smsWebhookConfigured: boolean;
   onClose: () => void;
@@ -890,6 +1031,7 @@ function YardChatScreen({
   };
 
   function getMessageLabel(message: YardChatMessage) {
+    if (message.kind === "simulated-reply") return "SIMULATED DEMO REPLY";
     if (message.kind === "agent-reply") return "LIVE YARD REPLY";
     if (message.kind === "bot-ack") return "AUTOMATED ACKNOWLEDGMENT";
     if (message.kind === "connection" || message.kind === "typing") {
@@ -942,12 +1084,17 @@ function YardChatScreen({
 
           <View style={styles.chatDemoNotice}>
             <Text style={styles.chatDemoNoticeText}>
-              This yard conversation is a demo. Any displayed phone number comes from Google Places.{" "}
-              {smsWebhookConfigured
-                ? "The configured webhook receives your VIN, part, and messages."
-                : smsEnabled
-                  ? "No SMS webhook is configured, so messages stay in this demo."
-                  : "This plan has no SMS dispatches; messages stay in this local demo."}
+              {isRequestThread
+                ? smsWebhookConfigured
+                  ? "This request uses the configured SMS webhook. A reply marked demo is simulated and is not a yard confirmation."
+                  : "This is a local demo request; it has not been sent to a yard. Any simulated reply is not a stock or price confirmation."
+                : `This yard conversation is a demo. Any displayed phone number comes from Google Places. ${
+                    smsWebhookConfigured
+                      ? "The configured webhook receives your VIN, part, and messages."
+                      : smsEnabled
+                        ? "No SMS webhook is configured, so messages stay in this demo."
+                        : "This plan has no SMS dispatches; messages stay in this local demo."
+                  }`}
             </Text>
           </View>
 
@@ -1006,6 +1153,18 @@ function YardChatScreen({
                         {message.text}
                       </Text>
                     </View>
+                    {message.kind === "simulated-reply" &&
+                    demoPriceCad !== undefined ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={onLogDemoPrice}
+                        style={styles.logDemoPriceButton}
+                      >
+                        <Text style={styles.logDemoPriceButtonText}>
+                          Log demo price · ${demoPriceCad.toFixed(2)} CAD
+                        </Text>
+                      </Pressable>
+                    ) : null}
                   </View>
                 ))
             )}
@@ -1867,6 +2026,24 @@ function MainApp({
   const [yardChatStatuses, setYardChatStatuses] = useState<
     Record<string, YardChatStatus>
   >({});
+  const [yardRequestThreads, setYardRequestThreads] = useState<
+    Record<string, YardRequestThread>
+  >({});
+  const [requestingThreadKeys, setRequestingThreadKeys] = useState<
+    Record<string, boolean>
+  >({});
+  const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
+  const [activeRequestThreadKey, setActiveRequestThreadKey] = useState<
+    string | null
+  >(null);
+  const [replyBanner, setReplyBanner] = useState<{
+    threadKey: string;
+    yardName: string;
+    preview: string;
+    isSimulated: boolean;
+  } | null>(null);
+  const [quoteEntrySource, setQuoteEntrySource] =
+    useState<"yard_reported" | "simulated_demo">("yard_reported");
   const [loggedYardQuotes, setLoggedYardQuotes] = useState<
     Record<string, LoggedYardQuote>
   >({});
@@ -1888,6 +2065,11 @@ function MainApp({
   const liveReplyReady = useRef<Record<string, boolean>>({});
   const pendingAgentReplies = useRef<Record<string, string>>({});
   const replyTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const bannerTranslateX = useRef(
+    new Animated.Value(Dimensions.get("window").width),
+  ).current;
+  const yardRequestThreadsRef = useRef(yardRequestThreads);
+  const submittingThreadKeys = useRef(new Set<string>());
 
   const smsEnabled =
     subscriptionTier !== "free" && subscriptionAccess === "entitled";
@@ -1928,12 +2110,15 @@ function MainApp({
   const sortedLoggedYardQuotes = sortLoggedYardQuotes(
     Object.values(loggedYardQuotes),
   );
+  const reportedYardQuotes = sortedLoggedYardQuotes.filter(
+    (quote) => quote.source !== "simulated_demo",
+  );
   const lowestLoggedQuoteCents =
-    getLowestLoggedQuoteCents(sortedLoggedYardQuotes);
+    getLowestLoggedQuoteCents(reportedYardQuotes);
   const lowestLoggedQuoteCount =
     lowestLoggedQuoteCents === null
       ? 0
-      : sortedLoggedYardQuotes.filter(
+      : reportedYardQuotes.filter(
           (quote) => quote.priceCents === lowestLoggedQuoteCents,
         ).length;
   const selectedPartStatusStyles = selectedPartListing
@@ -2007,6 +2192,82 @@ function MainApp({
     };
   }, [step, quoteStorageKey, quoteVin, requestedPart]);
 
+  useEffect(() => {
+    if (
+      (step !== 3 && step !== 4) ||
+      salvageYardSearch?.source !== "google_places" ||
+      !quoteVin ||
+      !requestedPart
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const yards = salvageYardSearch.yards;
+    const keys = yards.map((yard) =>
+      buildYardRequestStorageKey(quoteVin, requestedPart, yard.id),
+    );
+    void AsyncStorage.multiGet(keys)
+      .then((storedEntries) => {
+        if (cancelled) return;
+        const loadedThreads: Record<string, YardRequestThread> = {};
+        storedEntries.forEach(([key, storedValue]) => {
+          if (!storedValue) return;
+          try {
+            const parsedValue: unknown = JSON.parse(storedValue);
+            if (
+              isYardRequestThread(parsedValue) &&
+              parsedValue.storageKey === key &&
+              parsedValue.vin === quoteVin &&
+              parsedValue.partName === requestedPart
+            ) {
+              loadedThreads[key] = parsedValue;
+            }
+          } catch {
+            setRequestErrors((current) => ({
+              ...current,
+              [key]: "This saved request could not be opened.",
+            }));
+          }
+        });
+        const mergedThreads = { ...yardRequestThreadsRef.current, ...loadedThreads };
+        yardRequestThreadsRef.current = mergedThreads;
+        setYardRequestThreads(mergedThreads);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRequestErrors((current) => ({
+            ...current,
+            ...Object.fromEntries(
+              keys.map((key) => [
+                key,
+                "Saved requests could not be loaded on this device.",
+              ]),
+            ),
+          }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [step, salvageYardSearch, quoteVin, requestedPart]);
+
+  useEffect(() => {
+    if (!replyBanner) return;
+    bannerTranslateX.setValue(Dimensions.get("window").width);
+    Animated.timing(bannerTranslateX, {
+      toValue: 0,
+      duration: 360,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+    const timer = setTimeout(() => setReplyBanner(null), 6000);
+    replyTimers.current.add(timer);
+    return () => {
+      clearTimeout(timer);
+      replyTimers.current.delete(timer);
+    };
+  }, [replyBanner, bannerTranslateX]);
+
   function appendYardMessage(
     partId: string,
     sender: YardChatMessage["sender"],
@@ -2032,6 +2293,235 @@ function MainApp({
       [partId]: (current[partId] ?? []).filter((message) => message.kind !== "typing"),
     }));
     appendYardMessage(partId, "yard", reply, "agent-reply");
+  }
+
+  async function saveRequestThread(thread: YardRequestThread) {
+    const updatedThreads = {
+      ...yardRequestThreadsRef.current,
+      [thread.storageKey]: thread,
+    };
+    yardRequestThreadsRef.current = updatedThreads;
+    setYardRequestThreads({ ...updatedThreads });
+    try {
+      await AsyncStorage.setItem(thread.storageKey, JSON.stringify(thread));
+      setRequestErrors((current) => {
+        if (!current[thread.storageKey]) return current;
+        const next = { ...current };
+        delete next[thread.storageKey];
+        return next;
+      });
+      return true;
+    } catch {
+      setRequestErrors((current) => ({
+        ...current,
+        [thread.storageKey]:
+          "This conversation is available now, but could not be saved on this device.",
+      }));
+      return false;
+    }
+  }
+
+  function appendRequestThreadMessage(
+    thread: YardRequestThread,
+    sender: YardChatMessage["sender"],
+    text: string,
+    kind?: YardChatMessage["kind"],
+  ) {
+    return {
+      ...thread,
+      messages: [
+        ...thread.messages,
+        { id: messageId.current++, sender, text, kind },
+      ],
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  function showYardReplyBanner(
+    thread: YardRequestThread,
+    preview: string,
+    isSimulated: boolean,
+  ) {
+    setReplyBanner({
+      threadKey: thread.storageKey,
+      yardName: thread.yardName,
+      preview,
+      isSimulated,
+    });
+  }
+
+  async function receiveRequestThreadReply(
+    threadKey: string,
+    reply: string,
+    isSimulated: boolean,
+    demoPriceCad?: number,
+  ) {
+    const currentThread = yardRequestThreadsRef.current[threadKey];
+    if (!currentThread) return;
+    const repliedThread = {
+      ...appendRequestThreadMessage(
+        currentThread,
+        "yard",
+        reply,
+        isSimulated ? "simulated-reply" : "agent-reply",
+      ),
+      status: "replied" as const,
+      ...(isSimulated && demoPriceCad !== undefined ? { demoPriceCad } : {}),
+    };
+    await saveRequestThread(repliedThread);
+    if (
+      repliedThread.vin === quoteVin &&
+      repliedThread.partName === requestedPart
+    ) {
+      showYardReplyBanner(repliedThread, reply, isSimulated);
+    }
+    const activePartId = activeChatPart?.id;
+    if (activePartId && activeRequestThreadKey === threadKey) {
+      setYardChatStatuses((current) => ({
+        ...current,
+        [activePartId]: isSimulated ? "bot" : "live_agent",
+      }));
+    }
+  }
+
+  async function sendRequestThreadMessage(
+    threadKey: string,
+    text: string,
+    listing: AvailablePart,
+  ) {
+    const message = text.trim();
+    const thread = yardRequestThreadsRef.current[threadKey];
+    if (!message || !thread) return;
+    const updatedThread = appendRequestThreadMessage(thread, "driver", message);
+    const saved = await saveRequestThread(updatedThread);
+    if (!saved) return;
+    if (!smsWebhookConfigured) return;
+
+    const inquiry: YardSmsInquiry = {
+      vin: thread.vin,
+      partName: thread.partName,
+      yardId: thread.yardId,
+      priceCad: listing.priceCad,
+      distanceKm: listing.distanceKm,
+      message,
+    };
+    lastSmsInquiries.current[listing.id] = inquiry;
+    setYardChatStatuses((current) => ({
+      ...current,
+      [listing.id]: "connecting_sms",
+    }));
+    const result = await sendYardSmsInquiry(inquiry);
+    if (result.status === "live_agent") {
+      await receiveRequestThreadReply(threadKey, result.reply, false);
+    } else if (result.status === "no_reply") {
+      setYardChatStatuses((current) => ({
+        ...current,
+        [listing.id]: "no_reply",
+      }));
+    }
+  }
+
+  async function autoRequestYard(yard: SalvageYard) {
+    if (!quoteVin || !requestedPart) return;
+    const storageKey = buildYardRequestStorageKey(
+      quoteVin,
+      requestedPart,
+      yard.id,
+    );
+    if (
+      submittingThreadKeys.current.has(storageKey) ||
+      yardRequestThreadsRef.current[storageKey]
+    ) {
+      return;
+    }
+    submittingThreadKeys.current.add(storageKey);
+    setRequestingThreadKeys((current) => ({ ...current, [storageKey]: true }));
+    setRequestErrors((current) => {
+      const next = { ...current };
+      delete next[storageKey];
+      return next;
+    });
+    const yearValue = decodedVehicle?.year ?? year;
+    const makeValue = decodedVehicle?.make ?? make;
+    const modelValue = decodedVehicle?.model ?? model;
+    const vehicleName = `${makeValue} ${modelValue} ${yearValue}`.trim();
+    const outboundText = `Hello, I am looking for a ${requestedPart} for my ${makeValue} ${modelValue} ${yearValue}.`;
+    const thread: YardRequestThread = {
+      storageKey,
+      vin: quoteVin,
+      yardId: yard.id,
+      yardName: yard.name,
+      partName: requestedPart,
+      vehicleName,
+      status: "awaiting_reply",
+      deliveryMode: smsWebhookConfigured ? "sms_webhook" : "local_demo",
+      messages: [
+        {
+          id: messageId.current++,
+          sender: "driver",
+          text: outboundText,
+        },
+      ],
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await saveRequestThread(thread);
+    submittingThreadKeys.current.delete(storageKey);
+    setRequestingThreadKeys((current) => ({
+      ...current,
+      [storageKey]: false,
+    }));
+    if (!saved && smsWebhookConfigured) return;
+
+    if (!smsWebhookConfigured) {
+      const simulatedReply = getSimulatedYardReply(requestedPart, yard.id);
+      const delayMs = 3500 + (yard.id.length * requestedPart.length) % 1501;
+      const timer = setTimeout(() => {
+        replyTimers.current.delete(timer);
+        void receiveRequestThreadReply(
+          storageKey,
+          simulatedReply.text,
+          true,
+          simulatedReply.priceCad,
+        );
+      }, delayMs);
+      replyTimers.current.add(timer);
+      return;
+    }
+
+    const inquiry: YardSmsInquiry = {
+      vin: quoteVin,
+      partName: requestedPart,
+      yardId: yard.id,
+      priceCad: 0,
+      distanceKm: yard.distanceKm,
+      message: outboundText,
+    };
+    const matchingPart = findMatchingAvailablePart(requestedPart);
+    const listing: AvailablePart = {
+      id: `${yard.id}-${matchingPart?.id ?? "part-inquiry"}`,
+      yardId: yard.id,
+      name: requestedPart,
+      yard: yard.name,
+      demoPhone: yard.phoneNumber ?? "",
+      distanceKm: yard.distanceKm,
+      priceCad: 0,
+      condition: "Not specified",
+      status: "On Hold",
+    };
+    lastSmsInquiries.current[listing.id] = inquiry;
+    setYardChatStatuses((current) => ({
+      ...current,
+      [listing.id]: "connecting_sms",
+    }));
+    const result = await sendYardSmsInquiry(inquiry);
+    if (result.status === "live_agent") {
+      await receiveRequestThreadReply(storageKey, result.reply, false);
+    } else if (result.status === "no_reply") {
+      setYardChatStatuses((current) => ({
+        ...current,
+        [listing.id]: "no_reply",
+      }));
+    }
   }
 
   async function postYardInquiry(listing: AvailablePart, inquiry: YardSmsInquiry) {
@@ -2065,8 +2555,16 @@ function MainApp({
     void postYardInquiry(listing, inquiry);
   }
 
+  function getRequestKeyForYard(yard: SalvageYard) {
+    return buildYardRequestStorageKey(quoteVin, requestedPart, yard.id);
+  }
+
   function openYardChat(yard: SalvageYard) {
     const matchingPart = findMatchingAvailablePart(requestedPart);
+    const threadKey = getRequestKeyForYard(yard);
+    setActiveRequestThreadKey(
+      yardRequestThreadsRef.current[threadKey] ? threadKey : null,
+    );
     setActiveChatPart({
       id: `${yard.id}-${matchingPart?.id ?? "part-inquiry"}`,
       yardId: yard.id,
@@ -2083,12 +2581,30 @@ function MainApp({
     });
   }
 
-  function openQuoteEntry(yard: SalvageYard) {
+  function openRequestThread(thread: YardRequestThread) {
+    const yard = salvageYardSearch?.yards.find(
+      (candidate) => candidate.id === thread.yardId,
+    );
+    if (!yard) return;
+    openYardChat(yard);
+    setActiveRequestThreadKey(thread.storageKey);
+  }
+
+  function openQuoteEntry(
+    yard: SalvageYard,
+    source: "yard_reported" | "simulated_demo" = "yard_reported",
+    prefilledPriceCad?: number,
+  ) {
     if (yard.sourceCategory !== "used" && yard.sourceCategory !== "new") return;
     const existingQuote = loggedYardQuotes[yard.id];
     setQuotePriceInput(
-      existingQuote ? (existingQuote.priceCents / 100).toFixed(2) : "",
+      prefilledPriceCad !== undefined
+        ? prefilledPriceCad.toFixed(2)
+        : existingQuote
+          ? (existingQuote.priceCents / 100).toFixed(2)
+          : "",
     );
+    setQuoteEntrySource(source);
     setQuoteEntryError("");
     setQuoteEntryYard(yard);
   }
@@ -2099,6 +2615,17 @@ function MainApp({
     if (priceCents === null) {
       setQuoteEntryError(
         "Enter a valid positive CAD amount, such as 180 or 180.00.",
+      );
+      return;
+    }
+    const existingQuote = loggedYardQuotes[quoteEntryYard.id];
+    if (
+      quoteEntrySource === "simulated_demo" &&
+      existingQuote &&
+      existingQuote.source !== "simulated_demo"
+    ) {
+      setQuoteEntryError(
+        "A yard-reported quote is already saved for this yard. The demo price was not saved over it.",
       );
       return;
     }
@@ -2120,6 +2647,7 @@ function MainApp({
       vin: quoteVin,
       partName: requestedPart,
       updatedAt: new Date().toISOString(),
+      source: quoteEntrySource,
     };
     const updatedQuotes = { ...loggedYardQuotes, [quote.yardId]: quote };
     setLoggedYardQuotes({ ...updatedQuotes });
@@ -2613,6 +3141,12 @@ function MainApp({
                       onCallYard={(yard) =>
                         void callYard(yard.name, yard.phoneNumber)
                       }
+                      onAutoRequest={(yard) => void autoRequestYard(yard)}
+                      onOpenRequest={openRequestThread}
+                      requestThreads={yardRequestThreads}
+                      requestingThreadKeys={requestingThreadKeys}
+                      requestErrors={requestErrors}
+                      getRequestThreadKey={getRequestKeyForYard}
                       onSelectRadiusKm={selectYardRadius}
                       result={salvageYardSearch}
                       selectedRadiusKm={selectedYardRadiusKm}
@@ -2705,6 +3239,11 @@ function MainApp({
                           </Text>
                           {quote ? (
                             <>
+                              {quote.source === "simulated_demo" ? (
+                                <Text style={styles.quoteDemoLabel}>
+                                  DEMO PRICE · NOT YARD-CONFIRMED
+                                </Text>
+                              ) : null}
                               <Text style={styles.loggedQuotePrice}>
                                 {(quote.priceCents / 100).toLocaleString("en-CA", {
                                   style: "currency",
@@ -2732,7 +3271,9 @@ function MainApp({
                         >
                           <Text style={styles.addQuoteButtonText}>
                             {quote
-                              ? "Update quote"
+                              ? quote.source === "simulated_demo"
+                                ? "Update demo price"
+                                : "Update quote"
                               : "Add quote"}
                           </Text>
                         </Pressable>
@@ -2847,32 +3388,114 @@ function MainApp({
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+      {replyBanner ? (
+        <Animated.View
+          style={[
+            styles.replyBanner,
+            { transform: [{ translateX: bannerTranslateX }] },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              const thread = yardRequestThreads[replyBanner.threadKey];
+              setReplyBanner(null);
+              if (thread) openRequestThread(thread);
+            }}
+            style={styles.replyBannerButton}
+          >
+            <View style={styles.replyBannerCopy}>
+              <Text style={styles.replyBannerEyebrow}>
+                {replyBanner.isSimulated
+                  ? "SIMULATED DEMO REPLY"
+                  : "NEW YARD REPLY"}
+              </Text>
+              <Text style={styles.replyBannerYard}>{replyBanner.yardName}</Text>
+              <Text numberOfLines={2} style={styles.replyBannerPreview}>
+                {replyBanner.preview}
+              </Text>
+            </View>
+            <Text style={styles.replyBannerArrow}>›</Text>
+          </Pressable>
+        </Animated.View>
+      ) : null}
       <Modal
         animationType="slide"
-        onRequestClose={() => setActiveChatPart(null)}
+        onRequestClose={() => {
+          setActiveChatPart(null);
+          setActiveRequestThreadKey(null);
+        }}
         visible={activeChatPart !== null}
       >
         {activeChatPart ? (
           <YardChatScreen
-            messages={yardMessages[activeChatPart.id] ?? []}
-            initialMessage={buildYardRequestMessage(
-              decodedVehicle?.year ?? year,
-              decodedVehicle?.make ?? make,
-              decodedVehicle?.model ?? model,
-              decodedVehicle?.vin ?? vin,
-              activeChatPart.name,
-              details,
-            )}
-            onClose={() => setActiveChatPart(null)}
+            messages={
+              activeRequestThreadKey
+                ? yardRequestThreads[activeRequestThreadKey]?.messages ?? []
+                : yardMessages[activeChatPart.id] ?? []
+            }
+            initialMessage={
+              activeRequestThreadKey
+                ? ""
+                : buildYardRequestMessage(
+                    decodedVehicle?.year ?? year,
+                    decodedVehicle?.make ?? make,
+                    decodedVehicle?.model ?? model,
+                    decodedVehicle?.vin ?? vin,
+                    activeChatPart.name,
+                    details,
+                  )
+            }
+            onClose={() => {
+              setActiveChatPart(null);
+              setActiveRequestThreadKey(null);
+            }}
             onCall={() =>
               void callYard(activeChatPart.yard, activeChatPart.demoPhone)
             }
             onRetry={() => retryYardSms(activeChatPart)}
-            onSend={(message) => sendYardMessage(activeChatPart, message)}
+            onSend={(message) => {
+              if (activeRequestThreadKey) {
+                void sendRequestThreadMessage(
+                  activeRequestThreadKey,
+                  message,
+                  activeChatPart,
+                );
+              } else {
+                sendYardMessage(activeChatPart, message);
+              }
+            }}
+            isRequestThread={activeRequestThreadKey !== null}
+            demoPriceCad={
+              activeRequestThreadKey
+                ? yardRequestThreads[activeRequestThreadKey]?.demoPriceCad
+                : undefined
+            }
+            onLogDemoPrice={() => {
+              const thread = activeRequestThreadKey
+                ? yardRequestThreads[activeRequestThreadKey]
+                : undefined;
+              const yard = thread
+                ? salvageYardSearch?.yards.find(
+                    (candidate) => candidate.id === thread.yardId,
+                  )
+                : undefined;
+              if (!thread || !yard || thread.demoPriceCad === undefined) return;
+              setActiveChatPart(null);
+              setActiveRequestThreadKey(null);
+              openQuoteEntry(yard, "simulated_demo", thread.demoPriceCad);
+            }}
             part={activeChatPart}
             smsEnabled={smsEnabled}
             smsWebhookConfigured={smsWebhookConfigured}
-            status={yardChatStatuses[activeChatPart.id] ?? "bot"}
+            status={
+              yardChatStatuses[activeChatPart.id] ??
+              (activeRequestThreadKey &&
+              yardRequestThreads[activeRequestThreadKey]?.status === "awaiting_reply" &&
+              smsWebhookConfigured
+                ? "connecting_sms"
+                : "bot")
+            }
           />
         ) : null}
       </Modal>
@@ -2897,7 +3520,11 @@ function MainApp({
                   : "Log a yard quote"
                 : "Log a yard quote"}
             </Text>
-            <Text style={styles.quoteModalSubtitle}>Enter the price the yard gave you.</Text>
+            <Text style={styles.quoteModalSubtitle}>
+              {quoteEntrySource === "simulated_demo"
+                ? "This is an illustrative demo price, not a yard quote. Confirm to add it to the comparison as demo data."
+                : "Enter the price the yard gave you."}
+            </Text>
           </View>
           {quoteEntryYard ? (
             <View style={styles.quoteModalContent}>
@@ -2939,7 +3566,9 @@ function MainApp({
                 value={quotePriceInput}
               />
               <Text style={styles.quotePriceHelper}>
-                This is a price you received from the yard, not a live app quote.
+                {quoteEntrySource === "simulated_demo"
+                  ? "This simulated price is labeled DEMO in the comparison and is not treated as a yard-confirmed lowest quote."
+                  : "This is a price you received from the yard, not a live app quote."}
               </Text>
               {quoteEntryError ? (
                 <Text style={styles.quoteEntryError}>{quoteEntryError}</Text>
@@ -2951,8 +3580,12 @@ function MainApp({
                   isSavingYardQuote
                     ? "Saving quote…"
                     : loggedYardQuotes[quoteEntryYard.id]
-                      ? "Update quote"
-                      : "Save quote"
+                      ? quoteEntrySource === "simulated_demo"
+                        ? "Update demo price"
+                        : "Update quote"
+                      : quoteEntrySource === "simulated_demo"
+                        ? "Save demo price"
+                        : "Save quote"
                 }
               />
             </View>
@@ -3424,6 +4057,37 @@ const styles = StyleSheet.create({
   nearbyYardDistance: { color: colors.green, fontSize: 10, fontWeight: "900" },
   nearbyYardAddress: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 4 },
   nearbyYardPhone: { color: colors.inkSoft, fontSize: 9, lineHeight: 14, marginTop: 2 },
+  requestSentPanel: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    borderTopWidth: 1,
+    borderColor: colors.line,
+    marginTop: 10,
+    paddingTop: 10,
+  },
+  requestSentText: { color: colors.goldSoft, fontSize: 9, fontWeight: "800", flex: 1 },
+  openRequestButton: {
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.green,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+  },
+  openRequestButtonText: { color: colors.green, fontSize: 9, fontWeight: "800" },
+  autoRequestButton: {
+    minHeight: 38,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
+    backgroundColor: colors.greenPale,
+    borderWidth: 1,
+    borderColor: colors.green,
+    marginTop: 8,
+  },
+  autoRequestButtonText: { color: colors.green, fontSize: 10, fontWeight: "900" },
+  requestErrorText: { color: colors.danger, fontSize: 9, lineHeight: 14, marginTop: 7 },
   yardCategoryRow: { marginTop: 5 },
   yardCategoryBadge: {
     alignSelf: "flex-start",
@@ -3573,6 +4237,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   callYardButtonText: { color: colors.green, fontSize: 11, fontWeight: "800" },
+  logDemoPriceButton: {
+    alignSelf: "flex-start",
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: colors.green,
+    backgroundColor: colors.surfaceRaised,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 6,
+  },
+  logDemoPriceButtonText: { color: colors.goldSoft, fontSize: 9, fontWeight: "800" },
   quoteModalSafeArea: { flex: 1, backgroundColor: colors.paper },
   quoteModalHeader: {
     backgroundColor: colors.paper,
@@ -3661,6 +4336,13 @@ const styles = StyleSheet.create({
     fontSize: 8,
     fontWeight: "900",
     marginTop: 9,
+  },
+  quoteDemoLabel: {
+    color: colors.goldSoft,
+    fontSize: 7,
+    fontWeight: "900",
+    letterSpacing: 0.6,
+    marginTop: 7,
   },
   chatSafeArea: { flex: 1, backgroundColor: colors.paper },
   chatPage: { flex: 1, backgroundColor: colors.paper },
@@ -3868,6 +4550,35 @@ const styles = StyleSheet.create({
   quoteCondition: { color: colors.ink, fontSize: 9, fontWeight: "800" },
   quoteStock: { color: colors.inkSoft, fontSize: 8, marginTop: 3 },
   footer: { color: colors.muted, fontSize: 8, letterSpacing: 0.6, textAlign: "center", marginTop: 20, paddingHorizontal: 18 },
+  replyBanner: {
+    position: "absolute",
+    top: 8,
+    left: 0,
+    right: 0,
+    zIndex: 100,
+    elevation: 12,
+    paddingHorizontal: 14,
+  },
+  replyBannerButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.green,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    shadowColor: colors.paper,
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 8,
+  },
+  replyBannerCopy: { flex: 1 },
+  replyBannerEyebrow: { color: colors.green, fontSize: 8, fontWeight: "900", letterSpacing: 1 },
+  replyBannerYard: { color: colors.ink, fontSize: 12, fontWeight: "800", marginTop: 3 },
+  replyBannerPreview: { color: colors.inkSoft, fontSize: 10, lineHeight: 14, marginTop: 3 },
+  replyBannerArrow: { color: colors.green, fontSize: 24, marginLeft: 12 },
   introSplash: {
     position: "absolute",
     top: 0,
