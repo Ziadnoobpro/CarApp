@@ -1,7 +1,16 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
-import { purchaseSubscription, restoreSubscription } from "./revenueCat";
-import type { PaidSubscriptionTier } from "./revenueCat";
+import {
+  getDefaultOfferingPackages,
+  initializeRevenueCat,
+  isUserCancelledPurchase,
+  purchaseRevenueCatPackage,
+  restoreSubscription,
+} from "./revenueCat";
+import type {
+  PaidSubscriptionTier,
+  RevenueCatPackages,
+} from "./revenueCat";
 import {
   classifyYardSource,
   getKelownaFallbackYards,
@@ -54,20 +63,12 @@ const DEV_ALWAYS_REQUIRE_LOGIN_INFO = __DEV__;
 
 const subscriptionPricing: Record<
   SubscriptionTier,
-  { priceCents: number; cadence: "month" | "year" }
+  { cadence: "month" | "year" }
 > = {
-  free: { priceCents: 0, cadence: "month" },
-  monthly: { priceCents: 1299, cadence: "month" },
-  annual: { priceCents: 7999, cadence: "year" },
+  free: { cadence: "month" },
+  monthly: { cadence: "month" },
+  annual: { cadence: "year" },
 };
-
-const monthlyAnnualPriceCents = subscriptionPricing.monthly.priceCents * 12;
-const annualSavingsCents =
-  monthlyAnnualPriceCents - subscriptionPricing.annual.priceCents;
-const annualSavingsPercent =
-  monthlyAnnualPriceCents > 0
-    ? Math.round((annualSavingsCents / monthlyAnnualPriceCents) * 100)
-    : 0;
 
 const subscriptionFeatureRows: {
   label: string;
@@ -103,7 +104,7 @@ const subscriptionFeatureRows: {
   },
   {
     label: "Savings vs. monthly",
-    values: { free: "—", monthly: "—", annual: `~${annualSavingsPercent}% off` },
+    values: { free: "—", monthly: "—", annual: "—" },
   },
   {
     label: "Priority yard routing",
@@ -114,10 +115,6 @@ const subscriptionFeatureRows: {
     values: { free: "—", monthly: "—", annual: "✓" },
   },
 ];
-
-function formatCadPrice(priceCents: number) {
-  return `CA$${(priceCents / 100).toFixed(2)}`;
-}
 
 const parts = [
   "Front bumper",
@@ -1229,6 +1226,8 @@ function SubscriptionPaywall({
   busyTier,
   isRestoring,
   message,
+  packages,
+  packagesLoading,
   previewTier,
   onSelectTier,
   onContinuePreview,
@@ -1237,6 +1236,8 @@ function SubscriptionPaywall({
   busyTier: SubscriptionTier | null;
   isRestoring: boolean;
   message: string;
+  packages: RevenueCatPackages;
+  packagesLoading: boolean;
   previewTier: PaidSubscriptionTier | null;
   onSelectTier: (tier: SubscriptionTier) => void;
   onContinuePreview: () => void;
@@ -1244,20 +1245,27 @@ function SubscriptionPaywall({
 }) {
   const tiers: SubscriptionTier[] = ["free", "monthly", "annual"];
   const busy = busyTier !== null || isRestoring;
+  const monthlyPrice = packages.monthly?.product.price ?? 0;
+  const annualPrice = packages.annual?.product.price ?? 0;
+  const annualSavingsPercent =
+    monthlyPrice > 0 && annualPrice > 0
+      ? Math.round((1 - annualPrice / (monthlyPrice * 12)) * 100)
+      : null;
 
   function planButton(tier: SubscriptionTier, title: string) {
     const selected = busyTier === tier;
+    const unavailable = tier !== "free" && !packages[tier];
     return (
       <Pressable
         accessibilityRole="button"
-        disabled={busy}
+        disabled={busy || unavailable}
         key={tier}
         onPress={() => onSelectTier(tier)}
         style={[
           styles.paywallPlanButton,
           tier === "free" && styles.paywallFreeButton,
           tier !== "free" && styles.paywallPaidButton,
-          busy && !selected && styles.buttonDisabled,
+          (busy && !selected) || unavailable ? styles.buttonDisabled : null,
         ]}
       >
         {selected ? (
@@ -1267,7 +1275,7 @@ function SubscriptionPaywall({
             style={[
               styles.paywallPlanButtonText,
               tier === "free" && styles.paywallFreeButtonText,
-              busy && styles.buttonDisabledText,
+              (busy && !selected) || unavailable ? styles.buttonDisabledText : null,
             ]}
           >
             {title}
@@ -1316,14 +1324,19 @@ function SubscriptionPaywall({
                         {tier === "free" ? "FREE" : tier.toUpperCase()}
                       </Text>
                       <Text style={styles.paywallTierPrice}>
-                        {formatCadPrice(subscriptionPricing[tier].priceCents)}
+                        {tier === "free"
+                          ? "CA$0.00"
+                          : packages[tier]?.product.priceString ??
+                            (packagesLoading ? "Loading…" : "Unavailable")}
                       </Text>
                       <Text style={styles.paywallTierCadence}>
                         / {subscriptionPricing[tier].cadence}
                       </Text>
                       {tier === "annual" ? (
                         <Text style={styles.paywallSavings}>
-                          Save {formatCadPrice(annualSavingsCents)} ({annualSavingsPercent}%)
+                          {annualSavingsPercent === null
+                            ? " "
+                            : `~${annualSavingsPercent}% off`}
                         </Text>
                       ) : null}
                     </View>
@@ -1343,7 +1356,11 @@ function SubscriptionPaywall({
                             row.values[tier] === "—" && styles.paywallFeatureUnavailable,
                           ]}
                         >
-                          {row.values[tier]}
+                          {row.label === "Savings vs. monthly" && tier === "annual"
+                            ? annualSavingsPercent === null
+                              ? "—"
+                              : `~${annualSavingsPercent}% off`
+                            : row.values[tier]}
                         </Text>
                       </View>
                     ))}
@@ -1361,8 +1378,14 @@ function SubscriptionPaywall({
 
             {planButton("free", "Continue with Free")}
             <View style={styles.paywallPaidButtons}>
-              {planButton("monthly", `Choose Monthly · ${formatCadPrice(subscriptionPricing.monthly.priceCents)}`)}
-              {planButton("annual", `Choose Annual · ${formatCadPrice(subscriptionPricing.annual.priceCents)}`)}
+              {planButton(
+                "monthly",
+                `Choose Monthly · ${packages.monthly?.product.priceString ?? (packagesLoading ? "Loading…" : "Unavailable")}`,
+              )}
+              {planButton(
+                "annual",
+                `Choose Annual · ${packages.annual?.product.priceString ?? (packagesLoading ? "Loading…" : "Unavailable")}`,
+              )}
             </View>
 
             {previewTier ? (
@@ -1481,6 +1504,13 @@ function AppContent() {
   const [isRestoring, setIsRestoring] = useState(false);
   const [paywallMessage, setPaywallMessage] = useState("");
   const [previewTier, setPreviewTier] = useState<PaidSubscriptionTier | null>(null);
+  const [revenueCatPackages, setRevenueCatPackages] =
+    useState<RevenueCatPackages>({});
+  const [packagesLoading, setPackagesLoading] = useState(true);
+
+  useEffect(() => {
+    void initializeRevenueCat();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1554,6 +1584,40 @@ function AppContent() {
     };
   }, [loadAttempt]);
 
+  useEffect(() => {
+    if (storageState !== "ready" || paywallCompleted) return;
+
+    let active = true;
+    setPackagesLoading(true);
+    setRevenueCatPackages({});
+
+    getDefaultOfferingPackages()
+      .then((packages) => {
+        if (!active) return;
+        setRevenueCatPackages(packages);
+        if (!packages.monthly || !packages.annual) {
+          setPaywallMessage(
+            "Monthly or annual plans are not available in the default RevenueCat offering.",
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        console.error("RevenueCat offering could not be loaded.", error);
+        if (active) {
+          setPaywallMessage(
+            "Plans could not be loaded. Check the RevenueCat offering and try again.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setPackagesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [storageState, paywallCompleted]);
+
   async function persistPaywallSelection(
     tier: SubscriptionTier,
     access: SubscriptionAccess,
@@ -1588,18 +1652,28 @@ function AppContent() {
         return;
       }
 
-      const result = await purchaseSubscription(tier);
-      if (result.status === "entitled") {
+      const selectedPackage = revenueCatPackages[tier];
+      if (!selectedPackage) {
+        setPaywallMessage(`The ${tier} plan is not available right now.`);
+        return;
+      }
+
+      const hasActiveEntitlement =
+        await purchaseRevenueCatPackage(selectedPackage);
+      if (hasActiveEntitlement) {
         await persistPaywallSelection(tier, "entitled");
-      } else if (result.status === "cancelled") {
-        setPaywallMessage("Purchase canceled. You can choose a plan whenever you're ready.");
       } else {
-        setPaywallMessage(result.message);
+        setPaywallMessage(
+          "The purchase completed, but no active entitlement was found. Check the product-to-entitlement mapping in RevenueCat.",
+        );
         if (__DEV__) setPreviewTier(tier);
       }
-    } catch {
-      const message = "RevenueCat couldn't complete this action in the current runtime.";
-      setPaywallMessage(message);
+    } catch (error: unknown) {
+      if (isUserCancelledPurchase(error)) return;
+      console.error("RevenueCat purchase failed.", error);
+      setPaywallMessage(
+        "RevenueCat couldn't complete this purchase in the current runtime.",
+      );
       if (__DEV__ && tier !== "free") setPreviewTier(tier);
     } finally {
       setBusyTier(null);
@@ -1619,7 +1693,8 @@ function AppContent() {
       } else {
         setPaywallMessage(result.message);
       }
-    } catch {
+    } catch (error: unknown) {
+      console.error("RevenueCat restore action failed.", error);
       setPaywallMessage("Purchases couldn't be restored in the current runtime.");
     } finally {
       setIsRestoring(false);
@@ -1672,6 +1747,8 @@ function AppContent() {
         busyTier={busyTier}
         isRestoring={isRestoring}
         message={paywallMessage}
+        packages={revenueCatPackages}
+        packagesLoading={packagesLoading}
         onContinuePreview={() => void continueWithPreview()}
         onRestore={() => void restorePurchases()}
         onSelectTier={(tier) => void chooseTier(tier)}

@@ -1,65 +1,91 @@
-import { Platform } from "react-native";
+import type { PurchasesPackage } from "react-native-purchases";
 
 export type PaidSubscriptionTier = "monthly" | "annual";
-
-export type RevenueCatPurchaseResult =
-  | { status: "entitled" }
-  | { status: "cancelled" }
-  | { status: "unavailable"; message: string };
+export type RevenueCatPackageType = "weekly" | "monthly" | "annual" | "lifetime";
+export type RevenueCatPackages = Partial<
+  Record<RevenueCatPackageType, PurchasesPackage>
+>;
 
 export type RevenueCatRestoreResult =
   | { status: "restored"; tier: PaidSubscriptionTier }
   | { status: "no_purchases" }
   | { status: "unavailable"; message: string };
 
+type PurchasesClient = typeof import("react-native-purchases").default;
+
 let configuredApiKey = "";
+let purchasesPromise: Promise<PurchasesClient | null> | null = null;
+let warnedMissingApiKey = false;
 
-function getRevenueCatApiKey() {
-  const testStoreKey = process.env.EXPO_PUBLIC_REVENUECAT_TEST_STORE_API_KEY?.trim();
-  if (__DEV__ && testStoreKey) return testStoreKey;
-
-  if (Platform.OS === "ios") {
-    return process.env.EXPO_PUBLIC_REVENUECAT_IOS_API_KEY?.trim() ?? "";
-  }
-  if (Platform.OS === "android") {
-    return process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY?.trim() ?? "";
-  }
-  return "";
-}
-
-async function configureRevenueCat() {
-  const apiKey = getRevenueCatApiKey();
-  const entitlementId =
-    process.env.EXPO_PUBLIC_REVENUECAT_ENTITLEMENT_ID?.trim() ?? "";
-
+async function configureRevenueCat(): Promise<PurchasesClient | null> {
+  const apiKey = process.env.EXPO_PUBLIC_REVENUECAT_API_KEY?.trim() ?? "";
   if (!apiKey) {
-    return {
-      error:
-        "RevenueCat is not configured. Add the platform public API key, or a Test Store API key for development.",
-    };
-  }
-  if (!entitlementId) {
-    return {
-      error: "Add EXPO_PUBLIC_REVENUECAT_ENTITLEMENT_ID to verify paid access.",
-    };
+    if (!warnedMissingApiKey) {
+      console.warn(
+        "RevenueCat is not configured. Set EXPO_PUBLIC_REVENUECAT_API_KEY.",
+      );
+      warnedMissingApiKey = true;
+    }
+    return null;
   }
 
-  try {
-    const purchases = (await import("react-native-purchases")).default;
-    if (configuredApiKey !== apiKey) {
-      purchases.configure({ apiKey });
-      configuredApiKey = apiKey;
-    }
-    return { purchases, entitlementId };
-  } catch {
-    return {
-      error:
-        "RevenueCat purchases are unavailable in this build. In Expo Go, use a RevenueCat Test Store key; native store purchases require a rebuilt development app.",
-    };
+  if (configuredApiKey === apiKey && purchasesPromise) {
+    return purchasesPromise;
   }
+
+  configuredApiKey = apiKey;
+  purchasesPromise = import("react-native-purchases")
+    .then(({ default: Purchases }) => {
+      Purchases.configure({ apiKey });
+      return Purchases;
+    })
+    .catch((error: unknown) => {
+      configuredApiKey = "";
+      purchasesPromise = null;
+      console.error("RevenueCat initialization failed.", error);
+      return null;
+    });
+  return purchasesPromise;
 }
 
-function wasPurchaseCancelled(error: unknown) {
+export async function initializeRevenueCat(): Promise<void> {
+  await configureRevenueCat();
+}
+
+export async function getDefaultOfferingPackages(): Promise<RevenueCatPackages> {
+  const purchases = await configureRevenueCat();
+  if (!purchases) return {};
+
+  const offerings = await purchases.getOfferings();
+  const offering = offerings.all["default"] ?? offerings.current;
+  if (!offering) return {};
+
+  const packages: RevenueCatPackages = {};
+  for (const availablePackage of offering.availablePackages) {
+    const packageType = String(availablePackage.packageType).toUpperCase();
+    if (packageType === "WEEKLY") packages.weekly = availablePackage;
+    if (packageType === "MONTHLY") packages.monthly = availablePackage;
+    if (packageType === "ANNUAL" || packageType === "YEARLY") {
+      packages.annual = availablePackage;
+    }
+    if (packageType === "LIFETIME") packages.lifetime = availablePackage;
+  }
+  return packages;
+}
+
+export async function purchaseRevenueCatPackage(
+  selectedPackage: PurchasesPackage,
+): Promise<boolean> {
+  const purchases = await configureRevenueCat();
+  if (!purchases) {
+    throw new Error("RevenueCat could not be initialized.");
+  }
+
+  const { customerInfo } = await purchases.purchasePackage(selectedPackage);
+  return Object.keys(customerInfo.entitlements.active).length > 0;
+}
+
+export function isUserCancelledPurchase(error: unknown): boolean {
   return (
     typeof error === "object" &&
     error !== null &&
@@ -68,63 +94,32 @@ function wasPurchaseCancelled(error: unknown) {
   );
 }
 
-export async function purchaseSubscription(
-  tier: PaidSubscriptionTier,
-): Promise<RevenueCatPurchaseResult> {
-  const setup = await configureRevenueCat();
-  if ("error" in setup && typeof setup.error === "string") {
-    return { status: "unavailable", message: setup.error };
-  }
-
-  try {
-    const offerings = await setup.purchases.getOfferings();
-    const packageToPurchase =
-      tier === "monthly" ? offerings.current?.monthly : offerings.current?.annual;
-    if (!packageToPurchase) {
-      return {
-        status: "unavailable",
-        message: `No ${tier} RevenueCat package is configured in the current offering.`,
-      };
-    }
-
-    const { customerInfo } = await setup.purchases.purchasePackage(packageToPurchase);
-    if (
-      typeof customerInfo.entitlements.active[setup.entitlementId] === "undefined"
-    ) {
-      return {
-        status: "unavailable",
-        message:
-          "The purchase did not activate the configured entitlement. Check the product-to-entitlement mapping in RevenueCat.",
-      };
-    }
-    return { status: "entitled" };
-  } catch (error: unknown) {
-    if (wasPurchaseCancelled(error)) return { status: "cancelled" };
+export async function restoreSubscription(): Promise<RevenueCatRestoreResult> {
+  const purchases = await configureRevenueCat();
+  if (!purchases) {
     return {
       status: "unavailable",
-      message:
-        "RevenueCat could not complete this purchase in the current runtime. Check the store setup or use the development preview.",
+      message: "Set EXPO_PUBLIC_REVENUECAT_API_KEY to restore purchases.",
     };
   }
-}
 
-export async function restoreSubscription(): Promise<RevenueCatRestoreResult> {
-  const setup = await configureRevenueCat();
-  if ("error" in setup && typeof setup.error === "string") {
-    return { status: "unavailable", message: setup.error };
-  }
+  const entitlementId =
+    process.env.EXPO_PUBLIC_REVENUECAT_ENTITLEMENT_ID?.trim() ?? "";
 
   try {
-    const customerInfo = await setup.purchases.restorePurchases();
-    const entitlement = customerInfo.entitlements.active[setup.entitlementId];
+    const customerInfo = await purchases.restorePurchases();
+    const activeEntitlements = customerInfo.entitlements.active;
+    const entitlement = entitlementId
+      ? activeEntitlements[entitlementId]
+      : Object.values(activeEntitlements)[0];
     if (!entitlement) return { status: "no_purchases" };
 
-    const currentOffering = (await setup.purchases.getOfferings()).current;
+    const packages = await getDefaultOfferingPackages();
     const productIdentifier = entitlement.productIdentifier;
-    if (currentOffering?.monthly?.product.identifier === productIdentifier) {
+    if (packages.monthly?.product.identifier === productIdentifier) {
       return { status: "restored", tier: "monthly" };
     }
-    if (currentOffering?.annual?.product.identifier === productIdentifier) {
+    if (packages.annual?.product.identifier === productIdentifier) {
       return { status: "restored", tier: "annual" };
     }
     return {
@@ -132,11 +127,12 @@ export async function restoreSubscription(): Promise<RevenueCatRestoreResult> {
       message:
         "An active RevenueCat entitlement was found, but its product does not match the current monthly or annual package.",
     };
-  } catch {
+  } catch (error: unknown) {
+    console.error("RevenueCat restore failed.", error);
     return {
       status: "unavailable",
       message:
-        "RevenueCat could not restore purchases in the current runtime. In Expo Go, use a RevenueCat Test Store key; native restores require a rebuilt development app.",
+        "RevenueCat could not restore purchases in the current runtime. Check the store setup or use the development preview.",
     };
   }
 }
