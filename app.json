@@ -4,8 +4,20 @@
     "slug": "partscout",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "newArchEnabled": true,
+    "androidStatusBar": {
+      "backgroundColor": "#0A0A0A",
+      "barStyle": "light-content"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow PartScout to use your location to find nearby salvage yards."
+        }
+      ]
+    ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.partscout.app"
